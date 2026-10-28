@@ -79,3 +79,21 @@ interface PlaylistSongDao {
     @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC")
     suspend fun getSongsForPlaylistSuspend(playlistId: Long): List<PlaylistSong>
 }
+
+@Dao
+interface LyricsCacheDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(cache: LyricsCache)
+
+    @Query("SELECT * FROM lyrics_cache WHERE songKey = :songKey")
+    suspend fun getByKey(songKey: String): LyricsCache?
+
+    @Query("DELETE FROM lyrics_cache WHERE songKey = :songKey")
+    suspend fun deleteByKey(songKey: String): Int
+
+    @Query("DELETE FROM lyrics_cache WHERE type = 'none' AND cachedAt < :expireBefore")
+    suspend fun deleteExpiredNotFound(expireBefore: Long): Int
+
+    @Query("DELETE FROM lyrics_cache")
+    suspend fun deleteAll(): Int
+}

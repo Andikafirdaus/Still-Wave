@@ -211,3 +211,17 @@ fun Song.toPlaylistSong(playlistId: Long, position: Int): PlaylistSong {
         albumBrowseId = albumBrowseId
     )
 }
+
+/**
+ * Entitas cache lirik lagu lokal di Room.
+ */
+@Entity(tableName = "lyrics_cache")
+data class LyricsCache(
+    @PrimaryKey
+    val songKey: String,
+    val type: String,
+    val plainLyrics: String? = null,
+    val syncedLyrics: String? = null,
+    val source: String? = null,
+    val cachedAt: Long = System.currentTimeMillis()
+)

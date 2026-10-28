@@ -16,6 +16,7 @@ class SettingsRepository(context: Context) {
         private const val PREFS_NAME = "pengaturan"
         private const val KEY_AUTO_RADIO = "putar_otomatis_radio"
         private const val KEY_CROSSFADE = "crossfade_detik"
+        private const val KEY_SHOW_LYRICS = "tampilkan_lirik"
 
         @Volatile
         private var instance: SettingsRepository? = null
@@ -35,6 +36,9 @@ class SettingsRepository(context: Context) {
     private val _crossfadeSeconds = MutableStateFlow(prefs.getInt(KEY_CROSSFADE, 0))
     val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
 
+    private val _isLyricsEnabled = MutableStateFlow(prefs.getBoolean(KEY_SHOW_LYRICS, true))
+    val isLyricsEnabled: StateFlow<Boolean> = _isLyricsEnabled.asStateFlow()
+
     fun setAutoRadioEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_RADIO, enabled).apply()
         _isAutoRadioEnabled.value = enabled
@@ -43,5 +47,10 @@ class SettingsRepository(context: Context) {
     fun setCrossfadeSeconds(seconds: Int) {
         prefs.edit().putInt(KEY_CROSSFADE, seconds).apply()
         _crossfadeSeconds.value = seconds
+    }
+
+    fun setLyricsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_LYRICS, enabled).apply()
+        _isLyricsEnabled.value = enabled
     }
 }

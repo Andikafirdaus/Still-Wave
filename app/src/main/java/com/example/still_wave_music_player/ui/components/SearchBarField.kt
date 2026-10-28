@@ -2,6 +2,7 @@ package com.example.still_wave_music_player.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -44,7 +47,8 @@ internal fun SearchBarField(
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
     showClearButton: Boolean = false,
-    onClear: () -> Unit = {}
+    onClear: () -> Unit = {},
+    focusRequester: FocusRequester? = null
 ) {
     Box(
         modifier = modifier
@@ -83,6 +87,10 @@ internal fun SearchBarField(
                     )
                 }
 
+                val tfModifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
@@ -94,7 +102,7 @@ internal fun SearchBarField(
                     cursorBrush = SolidColor(TextPrimary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = tfModifier
                 )
             }
 

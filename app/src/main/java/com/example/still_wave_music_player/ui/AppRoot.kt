@@ -14,10 +14,21 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +38,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -48,17 +61,24 @@ import com.example.still_wave_music_player.ui.screens.AlbumScreen
 import com.example.still_wave_music_player.ui.screens.ArtistScreen
 import com.example.still_wave_music_player.ui.screens.HomeScreen
 import com.example.still_wave_music_player.ui.screens.LibraryScreen
+import com.example.still_wave_music_player.ui.screens.MoodScreen // <-- IMPORT BARU
 import com.example.still_wave_music_player.ui.screens.PlayerScreen
 import com.example.still_wave_music_player.ui.screens.PlaylistScreen
 import com.example.still_wave_music_player.ui.screens.SearchScreen
-import com.example.still_wave_music_player.ui.screens.TogetherScreen // Import layar baru
+import com.example.still_wave_music_player.ui.screens.TogetherScreen
+import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
 import com.example.still_wave_music_player.ui.theme.Motion
+import com.example.still_wave_music_player.ui.theme.Surface
+import com.example.still_wave_music_player.ui.theme.SurfaceHigh
+import com.example.still_wave_music_player.ui.theme.TextPrimary
+import com.example.still_wave_music_player.utils.formatDurasi
 import com.example.still_wave_music_player.viewmodels.LibraryViewModel
 import com.example.still_wave_music_player.viewmodels.PlayerViewModel
 import com.example.still_wave_music_player.viewmodels.PlaylistViewModel
 import com.example.still_wave_music_player.viewmodels.QueueSource
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppRoot(
     playerViewModel: PlayerViewModel = viewModel(),
@@ -70,7 +90,6 @@ fun AppRoot(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: Screen.Beranda.route
 
-    // Menambahkan Screen.Together ke daftar tab utama
     val isMainTab = currentRoute in listOf(
         Screen.Beranda.route,
         Screen.Pustaka.route,
@@ -80,9 +99,11 @@ fun AppRoot(
 
     val playerState by playerViewModel.uiState.collectAsStateWithLifecycle()
     val lyricsState by playerViewModel.lyricsState.collectAsStateWithLifecycle()
+    val sleepTimerState by playerViewModel.sleepTimerState.collectAsStateWithLifecycle()
     val isAutoRadioEnabled by playerViewModel.isAutoRadioEnabled.collectAsStateWithLifecycle()
     val crossfadeSeconds by playerViewModel.crossfadeSeconds.collectAsStateWithLifecycle()
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+
     val isFavorite by playerViewModel.isFavorite(
         playerState.currentSong ?: Song(id = "", title = "", artist = "")
     ).collectAsStateWithLifecycle(initialValue = false)
@@ -95,8 +116,13 @@ fun AppRoot(
 
     var isPlayerOpen by rememberSaveable { mutableStateOf(false) }
     var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
+
+    // State untuk Bottom Sheets
     var songForOptions by remember { mutableStateOf<Song?>(null) }
+    var isFromPlayerOptions by remember { mutableStateOf(false) }
     var songForAddToPlaylist by remember { mutableStateOf<Song?>(null) }
+    var showTimerSheet by remember { mutableStateOf(false) }
+
     var pendingMood by remember { mutableStateOf<String?>(null) }
 
     var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
@@ -141,7 +167,10 @@ fun AppRoot(
                 HomeScreen(
                     recentlyPlayed = recentlyPlayed,
                     onPlaySong = handlePlaySong,
-                    onOpenAddToPlaylist = { songForOptions = it },
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    },
                     onSelectMood = { mood ->
                         pendingMood = mood
                         navController.navigate(Screen.Cari.route) {
@@ -165,14 +194,16 @@ fun AppRoot(
                     onNavigateToPlaylist = { playlistId ->
                         navController.navigate(Screen.DaftarPutar.createRoute(playlistId))
                     },
-                    onOpenAddToPlaylist = { songForOptions = it },
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    },
                     onOpenSettings = { isSettingsOpen = true }
                 )
             }
 
-            // ── LAYAR LISTENING TOGETHER ─────────────────────────────────────
             composable(Screen.Together.route) {
-                TogetherScreen() // Memanggil layar Together yang baru dibuat
+                TogetherScreen()
             }
 
             composable(Screen.Cari.route) {
@@ -186,7 +217,28 @@ fun AppRoot(
                     onNavigateToAlbum = { browseId ->
                         navController.navigate(Screen.Album.createRoute(browseId))
                     },
-                    onOpenAddToPlaylist = { songForOptions = it }
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    },
+                    // ── PERUBAHAN DI SINI: Pindah ke MoodScreen ──
+                    onMoodSelected = { moodName ->
+                        navController.navigate(Screen.Mood.createRoute(moodName))
+                    }
+                )
+            }
+
+            // ── HALAMAN BARU: MoodScreen ──
+            composable(Screen.Mood.route) { backStackEntry ->
+                val moodName = backStackEntry.arguments?.getString("moodName") ?: return@composable
+                MoodScreen(
+                    moodName = moodName,
+                    onBack = { navController.popBackStack() },
+                    onPlaySong = handlePlaySong,
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    }
                 )
             }
 
@@ -206,7 +258,10 @@ fun AppRoot(
                     onNavigateToAlbum = { albumBrowseId ->
                         navController.navigate(Screen.Album.createRoute(albumBrowseId))
                     },
-                    onOpenAddToPlaylist = { songForOptions = it }
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    }
                 )
             }
 
@@ -225,7 +280,10 @@ fun AppRoot(
                     onNavigateToArtist = { artistBrowseId ->
                         navController.navigate(Screen.Artis.createRoute(artistBrowseId))
                     },
-                    onOpenAddToPlaylist = { songForOptions = it }
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    }
                 )
             }
 
@@ -240,7 +298,10 @@ fun AppRoot(
                         requestNotificationPermissionIfNeeded()
                         playerViewModel.putar(song, list, QueueSource.LIST)
                     },
-                    onOpenAddToPlaylist = { songForOptions = it }
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = false
+                        songForOptions = it
+                    }
                 )
             }
         }
@@ -314,7 +375,10 @@ fun AppRoot(
                     onJumpToQueue = playerViewModel::lompatKeAntrean,
                     onRemoveFromQueue = playerViewModel::hapusDariAntrean,
                     onClearQueue = playerViewModel::bersihkanAntrean,
-                    onOpenAddToPlaylist = { songForOptions = song },
+                    onOpenAddToPlaylist = {
+                        isFromPlayerOptions = true // Menandai bahwa menu dibuka dari Player
+                        songForOptions = song
+                    },
                     onNavigateToArtist = { browseId ->
                         isPlayerOpen = false
                         navController.navigate(Screen.Artis.createRoute(browseId))
@@ -337,6 +401,7 @@ fun AppRoot(
             )
         }
 
+        // ── Bottom Sheet Opsi Lagu ──
         songForOptions?.let { targetSong ->
             SongOptionsSheet(
                 song = targetSong,
@@ -353,16 +418,97 @@ fun AppRoot(
                 onNavigateToAlbum = { browseId ->
                     songForOptions = null
                     navController.navigate(Screen.Album.createRoute(browseId))
-                }
+                },
+                onOpenTimer = {
+                    // Delay sedikit agar Bottom Sheet Opsi Lagu benar-benar tertutup dulu
+                    showTimerSheet = true
+                },
+                fromPlayer = isFromPlayerOptions
             )
         }
 
+        // ── Bottom Sheet Tambah ke Daftar Putar ──
         songForAddToPlaylist?.let { targetSong ->
             AddToPlaylistSheet(
                 song = targetSong,
                 playlistViewModel = playlistViewModel,
                 onDismissRequest = { songForAddToPlaylist = null }
             )
+        }
+
+        // ── Bottom Sheet Timer Tidur ──
+        if (showTimerSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showTimerSheet = false },
+                sheetState = rememberModalBottomSheetState(),
+                containerColor = Surface,
+                contentColor = TextPrimary
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 16.dp)
+                ) {
+                    Text(
+                        text = "Timer Tidur",
+                        style = androidx.compose.material3.MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    if (sleepTimerState.isActive) {
+                        Text(
+                            text = if (sleepTimerState.isUntilEndOfSong) "Berhenti setelah lagu ini selesai"
+                            else "Sisa waktu: ${formatDurasi(sleepTimerState.remainingMs)}",
+                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(
+                                color = Accent,
+                                fontSize = 16.sp
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                playerViewModel.cancelSleepTimer()
+                                showTimerSheet = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh)
+                        ) {
+                            Text("Matikan timer", color = TextPrimary)
+                        }
+                    } else {
+                        val options = listOf(15, 30, 45, 60, 120)
+                        options.forEach { mins ->
+                            Text(
+                                text = if (mins >= 60) "${mins / 60} jam" else "$mins menit",
+                                style = androidx.compose.material3.MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, color = TextPrimary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        playerViewModel.setSleepTimer(mins)
+                                        showTimerSheet = false
+                                    }
+                                    .padding(vertical = 14.dp)
+                            )
+                        }
+                        Text(
+                            text = "Sampai lagu ini selesai",
+                            style = androidx.compose.material3.MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, color = TextPrimary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    playerViewModel.setSleepTimerUntilEnd()
+                                    showTimerSheet = false
+                                }
+                                .padding(vertical = 14.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(32.dp))
+                }
+            }
         }
     }
 }

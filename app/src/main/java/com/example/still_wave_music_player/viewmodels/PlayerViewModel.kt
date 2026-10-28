@@ -92,15 +92,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val settingsRepository = SettingsRepository.getInstance(application)
     val isAutoRadioEnabled: StateFlow<Boolean> = settingsRepository.isAutoRadioEnabled
     val crossfadeSeconds: StateFlow<Int> = settingsRepository.crossfadeSeconds
+    val isLyricsEnabled: StateFlow<Boolean> = settingsRepository.isLyricsEnabled
 
     fun setAutoRadioEnabled(enabled: Boolean) {
         settingsRepository.setAutoRadioEnabled(enabled)
-
-
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
         settingsRepository.setCrossfadeSeconds(seconds)
+    }
+
+    fun setLyricsEnabled(enabled: Boolean) {
+        settingsRepository.setLyricsEnabled(enabled)
+    }
+
+    suspend fun clearPlayHistory() {
+        db.playHistoryDao().deleteAll()
     }
 
     // Room repositories

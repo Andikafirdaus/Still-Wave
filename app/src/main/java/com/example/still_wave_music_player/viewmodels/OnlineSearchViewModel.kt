@@ -1,12 +1,14 @@
 package com.example.still_wave_music_player.viewmodels
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.still_wave_music_player.data.model.AlbumSearchResult
 import com.example.still_wave_music_player.data.model.ArtistSearchResult
 import com.example.still_wave_music_player.data.model.SearchAllResult
 import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.data.remote.YouTubeMusicApi
+import com.example.still_wave_music_player.data.repository.SearchHistoryRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,9 +41,12 @@ sealed interface OnlineSearchUiState {
 }
 
 /**
- * ViewModel untuk menangani pencarian lagu, artis, dan album online dengan debounce 500 ms.
+ * ViewModel untuk menangani pencarian lagu, artis, dan album online serta riwayat dan saran pencarian.
  */
-class OnlineSearchViewModel : ViewModel() {
+class OnlineSearchViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val historyRepo = SearchHistoryRepository.getInstance(application)
+    val searchHistory: StateFlow<List<String>> = historyRepo.history
 
     private val _uiState = MutableStateFlow<OnlineSearchUiState>(OnlineSearchUiState.Kosong)
     val uiState: StateFlow<OnlineSearchUiState> = _uiState.asStateFlow()
@@ -49,11 +54,18 @@ class OnlineSearchViewModel : ViewModel() {
     private val _selectedCategory = MutableStateFlow(OnlineSearchCategory.SEMUA)
     val selectedCategory: StateFlow<OnlineSearchCategory> = _selectedCategory.asStateFlow()
 
+    private val _suggestions = MutableStateFlow<List<String>>(emptyList())
+    val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
+
+    private val _isSuggestionsLoading = MutableStateFlow(false)
+    val isSuggestionsLoading: StateFlow<Boolean> = _isSuggestionsLoading.asStateFlow()
+
     private var currentQuery: String = ""
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
 
     /**
-     * Mengubah kategori pencarian online (Lagu, Artis, Album).
+     * Mengubah kategori pencarian online (Semua, Lagu, Artis, Album).
      */
     fun setCategory(category: OnlineSearchCategory) {
         if (_selectedCategory.value == category) return
@@ -69,23 +81,88 @@ class OnlineSearchViewModel : ViewModel() {
     }
 
     /**
-     * Dipanggil setiap kali kueri pencarian berubah.
-     * Menggunakan debounce 500 ms dan membatalkan pekerjaan sebelumnya.
+     * Dipanggil saat pengguna sedang mengetik kueri pencarian.
+     * Mengambil saran pencarian otomatis dengan debounce ~300 ms dan membatalkan permintaan sebelumnya.
      */
-    fun onQueryChanged(query: String) {
-        currentQuery = query
-        searchJob?.cancel()
-
+    fun onTypingChanged(query: String) {
+        suggestionJob?.cancel()
         val trimmed = query.trim()
-        if (trimmed.length < 2) {
-            _uiState.value = OnlineSearchUiState.Kosong
+        if (trimmed.isEmpty()) {
+            _suggestions.value = emptyList()
+            _isSuggestionsLoading.value = false
             return
         }
 
+        suggestionJob = viewModelScope.launch {
+            delay(300)
+            _isSuggestionsLoading.value = true
+            val result = YouTubeMusicApi.getSearchSuggestions(trimmed)
+            result.fold(
+                onSuccess = { list ->
+                    _suggestions.value = list
+                    _isSuggestionsLoading.value = false
+                },
+                onFailure = {
+                    // Jika saran gagal diambil, kosongkan saran dan jangan crash
+                    _suggestions.value = emptyList()
+                    _isSuggestionsLoading.value = false
+                }
+            )
+        }
+    }
+
+    /**
+     * Kompatibilitas dengan pemanggil lama jika ada.
+     */
+    fun onQueryChanged(query: String) {
+        onTypingChanged(query)
+    }
+
+    /**
+     * Menjalankan pencarian langsung untuk kueri tertentu.
+     * Menyimpan kueri ke riwayat lokal dan memuat hasil pencarian.
+     */
+    fun executeSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+
+        suggestionJob?.cancel()
+        _suggestions.value = emptyList()
+        _isSuggestionsLoading.value = false
+
+        currentQuery = trimmed
+        historyRepo.addSearch(trimmed)
+
+        searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            delay(500)
             jalankanPencarian(trimmed)
         }
+    }
+
+    /**
+     * Menghapus satu item dari riwayat pencarian.
+     */
+    fun deleteHistory(query: String) {
+        historyRepo.removeSearch(query)
+    }
+
+    /**
+     * Menghapus semua riwayat pencarian.
+     */
+    fun clearAllHistory() {
+        historyRepo.clearAll()
+    }
+
+    /**
+     * Membersihkan hasil pencarian saat menutup mode pencarian.
+     */
+    fun clearSearchResults() {
+        currentQuery = ""
+        searchJob?.cancel()
+        suggestionJob?.cancel()
+        _uiState.value = OnlineSearchUiState.Kosong
+        _suggestions.value = emptyList()
+        _isSuggestionsLoading.value = false
     }
 
     /**

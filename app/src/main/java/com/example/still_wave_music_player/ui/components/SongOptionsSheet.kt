@@ -1,5 +1,6 @@
 package com.example.still_wave_music_player.ui.components
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -10,8 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -31,9 +35,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.ui.theme.Accent
+import com.example.still_wave_music_player.ui.theme.Border
 import com.example.still_wave_music_player.ui.theme.Surface
 import com.example.still_wave_music_player.ui.theme.TextPrimary
 import com.example.still_wave_music_player.ui.theme.TextSecondary
+import com.example.still_wave_music_player.utils.formatDurasi
 import com.example.still_wave_music_player.viewmodels.PlayerViewModel
 import com.example.still_wave_music_player.viewmodels.QueueSource
 
@@ -45,11 +51,15 @@ fun SongOptionsSheet(
     onDismissRequest: () -> Unit,
     onAddToPlaylistClick: (Song) -> Unit,
     onNavigateToArtist: (String) -> Unit,
-    onNavigateToAlbum: (String) -> Unit
+    onNavigateToAlbum: (String) -> Unit,
+    onOpenTimer: () -> Unit,
+    fromPlayer: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
+
     val isFavorite by playerViewModel.isFavorite(song).collectAsState(initial = false)
+    val sleepTimerState by playerViewModel.sleepTimerState.collectAsState()
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -61,6 +71,7 @@ fun SongOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp)
         ) {
@@ -93,6 +104,7 @@ fun SongOptionsSheet(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            // ── 1. ITEM PER LAGU (Muncul di mana saja) ──
             OptionRow(icon = AppIcons.SkipNext, title = "Putar berikutnya") {
                 playerViewModel.putarBerikutnya(song)
                 onDismissRequest()
@@ -115,6 +127,18 @@ fun SongOptionsSheet(
             }
 
             if (!song.videoId.isNullOrBlank()) {
+                OptionRow(icon = AppIcons.Share, title = "Bagikan lagu") {
+                    val shareText = "${song.title} - ${song.artist}\nhttps://music.youtube.com/watch?v=${song.videoId}"
+                    val sendIntent = Intent().apply {
+                        action = Intent.ACTION_SEND
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                        type = "text/plain"
+                    }
+                    val shareIntent = Intent.createChooser(sendIntent, "Bagikan lagu")
+                    context.startActivity(shareIntent)
+                    onDismissRequest()
+                }
+
                 OptionRow(icon = AppIcons.ArrowDown, title = "Unduh lagu") {
                     Toast.makeText(context, "Fitur unduh segera hadir!", Toast.LENGTH_SHORT).show()
                 }
@@ -135,6 +159,38 @@ fun SongOptionsSheet(
                     }
                 }
             }
+
+            // ── 2. ITEM PEMUTAR (Hanya muncul jika dari Player) ──
+            if (fromPlayer) {
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = Border, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Pemutaran",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+
+                // Acak dan Ulang sudah DIHAPUS dari sini sesuai instruksi.
+
+                val timerSubtitle = if (sleepTimerState.isActive) {
+                    if (sleepTimerState.isUntilEndOfSong) "Sisa: Sampai lagu selesai"
+                    else "Sisa: ${formatDurasi(sleepTimerState.remainingMs)}"
+                } else null
+
+                OptionRow(
+                    icon = AppIcons.Timer,
+                    title = "Timer Tidur",
+                    subtitle = timerSubtitle,
+                    tint = if (sleepTimerState.isActive) Accent else TextPrimary
+                ) {
+                    onOpenTimer() // Menutup menu dan membuka sheet timer
+                    onDismissRequest()
+                }
+            }
         }
     }
 }
@@ -143,6 +199,7 @@ fun SongOptionsSheet(
 private fun OptionRow(
     icon: ImageVector,
     title: String,
+    subtitle: String? = null,
     tint: Color = TextPrimary,
     onClick: () -> Unit
 ) {
@@ -161,10 +218,19 @@ private fun OptionRow(
             modifier = Modifier.size(24.dp)
         )
         Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = title,
-            fontSize = 16.sp,
-            color = tint
-        )
+        Column {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                color = tint
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+            }
+        }
     }
 }

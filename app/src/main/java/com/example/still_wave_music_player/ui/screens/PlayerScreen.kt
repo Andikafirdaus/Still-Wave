@@ -1,17 +1,20 @@
 package com.example.still_wave_music_player.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -23,7 +26,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,76 +44,59 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.still_wave_music_player.data.model.LyricsUiState
 import com.example.still_wave_music_player.data.model.Song
-import com.example.still_wave_music_player.playback.SleepTimerState // TAMBAHAN IMPORT
 import com.example.still_wave_music_player.together.ListenTogetherManager
 import com.example.still_wave_music_player.together.TogetherStatus
 import com.example.still_wave_music_player.ui.components.AlbumArt
 import com.example.still_wave_music_player.ui.components.AppIcons
-import com.example.still_wave_music_player.ui.components.FloatingGlass
 import com.example.still_wave_music_player.ui.components.ListenTogetherSheet
 import com.example.still_wave_music_player.ui.components.QueueSheet
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
-import com.example.still_wave_music_player.ui.theme.Border
-import com.example.still_wave_music_player.ui.theme.Motion
-import com.example.still_wave_music_player.ui.theme.Surface
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextPrimary
 import com.example.still_wave_music_player.ui.theme.TextSecondary
-import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.utils.formatDurasi
 import com.example.still_wave_music_player.viewmodels.RepeatMode
-import android.content.Intent
-import androidx.compose.ui.platform.LocalContext
-import java.util.Locale
+import kotlinx.coroutines.delay
 
-/**
- * Layar pemutar penuh (PlayerScreen).
- *
- * Ditampilkan sebagai lapisan di atas AppRoot (bukan rute NavHost),
- * dengan latar solid Background, animasi spring cover saat putar/jeda,
- * bilah progres kustom tanpa Slider bawaan Material, kontrol lengkap,
- * dan penukaran kartu sampul dengan panel lirik tersinkron.
- */
-@OptIn(ExperimentalMaterial3Api::class) // TAMBAHAN UNTUK BOTTOM SHEET
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     song: Song,
@@ -124,7 +110,6 @@ fun PlayerScreen(
     isFavorite: Boolean = false,
     queue: List<Song> = emptyList(),
     isRadioQueue: Boolean = false,
-    sleepTimerState: SleepTimerState = SleepTimerState(), // TAMBAHAN PARAMETER
     onClose: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -140,342 +125,360 @@ fun PlayerScreen(
     onOpenAddToPlaylist: () -> Unit = {},
     onNavigateToArtist: (String) -> Unit = {},
     onNavigateToAlbum: (String) -> Unit = {},
-    onSetSleepTimer: (Int) -> Unit = {}, // TAMBAHAN
-    onSetSleepTimerUntilEnd: () -> Unit = {}, // TAMBAHAN
-    onCancelSleepTimer: () -> Unit = {}, // TAMBAHAN
     modifier: Modifier = Modifier
 ) {
-    // Tombol Back sistem menutup pemutar lebih dulu
     BackHandler(enabled = true) {
         onClose()
     }
-    val context = LocalContext.current
 
     var showLyrics by rememberSaveable { mutableStateOf(false) }
     var showQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showTogetherSheet by rememberSaveable { mutableStateOf(false) }
-    var showTimerSheet by rememberSaveable { mutableStateOf(false) } // TAMBAHAN STATE
+
+    var isControlsVisible by rememberSaveable { mutableStateOf(true) }
+    var isProgressBarVisible by rememberSaveable { mutableStateOf(true) }
+
+    var interactionTrigger by remember { mutableIntStateOf(0) }
 
     val togetherState by ListenTogetherManager.uiState.collectAsState()
     val isTogetherConnected = togetherState.status == TogetherStatus.Terhubung
 
-    // Animasi skala sampul: mengecil sedikit saat jeda dan membesar saat memutar (spring)
-    val coverScale by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.90f,
-        animationSpec = spring(
-            dampingRatio = Motion.Standard.dampingRatio,
-            stiffness = Motion.Standard.stiffness
-        ),
-        label = "cover_scale"
-    )
+    var totalDrag by remember { mutableFloatStateOf(0f) }
 
-    Column(
+    LaunchedEffect(showLyrics, interactionTrigger) {
+        if (showLyrics) {
+            isProgressBarVisible = true
+            delay(4000)
+            isProgressBarVisible = false
+        } else {
+            isProgressBarVisible = true
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .pointerInput(Unit) {
-                // Deteksi geser turun untuk menutup layar pemutar
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (dragAmount > 24f) {
-                        onClose()
+                detectVerticalDragGestures(
+                    onDragStart = { totalDrag = 0f },
+                    onDragEnd = { totalDrag = 0f },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        totalDrag += dragAmount
+                        if (totalDrag > 120f) {
+                            onClose()
+                            totalDrag = 0f
+                        }
                     }
-                }
+                )
             }
-            .verticalScroll(rememberScrollState(), enabled = !showLyrics)
-            .padding(horizontal = 24.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // ── 1. Bar Atas: Panah Turun, Teks Status, Tombol Lirik, Titik Tiga ─────────────────
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            BouncyIconButton(
-                icon = AppIcons.ArrowDown,
-                contentDescription = "Tutup layar pemutar",
-                tint = TextPrimary,
-                onClick = onClose
-            )
-
-            Text(
-                text = "Sedang diputar",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = TextSecondary
-                )
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                BouncyIconButton(
-                    icon = AppIcons.Lyrics,
-                    contentDescription = if (showLyrics) "Tampilkan sampul" else "Tampilkan lirik",
-                    tint = if (showLyrics) Accent else TextSecondary,
-                    onClick = { showLyrics = !showLyrics }
-                )
-
-                BouncyIconButton(
-                    icon = AppIcons.MoreVert,
-                    contentDescription = "Menu opsi lagu",
-                    tint = TextSecondary,
-                    onClick = onOpenAddToPlaylist
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // ── 2. Sampul Persegi / Panel Lirik (Animasi Spring Halus) ──
-        AnimatedContent(
-            targetState = showLyrics,
-            transitionSpec = {
-                (fadeIn(animationSpec = spring(dampingRatio = Motion.Standard.dampingRatio, stiffness = Motion.Standard.stiffness)) +
-                        scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = Motion.Standard.dampingRatio, stiffness = Motion.Standard.stiffness)))
-                    .togetherWith(
-                        fadeOut(animationSpec = spring(dampingRatio = Motion.Standard.dampingRatio, stiffness = Motion.Standard.stiffness)) +
-                                scaleOut(targetScale = 0.94f, animationSpec = spring(dampingRatio = Motion.Standard.dampingRatio, stiffness = Motion.Standard.stiffness))
+        Crossfade(targetState = showLyrics, label = "lyrics_transition") { isLyricsVisible ->
+            if (!isLyricsVisible) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AlbumArt(
+                        song = song,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxSize(0.68f),
+                        shape = RoundedCornerShape(0.dp),
+                        sizeDp = 600.dp,
+                        customSizePx = 1200
                     )
-            },
-            label = "cover_lyrics_swap"
-        ) { isLyrics ->
-            if (!isLyrics) {
-                AlbumArt(
-                    song = song,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .scale(coverScale),
-                    shape = RoundedCornerShape(28.dp),
-                    sizeDp = 320.dp,
-                    customSizePx = 640
-                )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxSize(0.68f)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Background.copy(alpha = 0.5f),
+                                        Background.copy(alpha = 0.9f),
+                                        Background
+                                    ),
+                                    startY = 400f
+                                )
+                            )
+                    )
+                }
             } else {
                 LyricsPanel(
+                    song = song,
                     lyricsState = lyricsState,
                     currentPositionMs = currentPositionMs,
-                    onSeekToPosition = onSeekToPosition,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Surface)
+                    onToggleControls = {
+                        isControlsVisible = !isControlsVisible
+                        interactionTrigger++
+                    },
+                    onSeekToPosition = { timeMs ->
+                        onSeekToPosition(timeMs)
+                        interactionTrigger++
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
-
-        // ── 3. Judul Lagu dan Nama Artis ─────────────────────────────────────
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.Start
-        ) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = song.artist,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 15.sp,
-                    color = if (song.artistBrowseId != null) Accent else TextSecondary
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable(enabled = song.artistBrowseId != null) {
-                    song.artistBrowseId?.let { onNavigateToArtist(it) }
-                }
-            )
-
-            if (!song.album.isNullOrBlank() && !song.album.replace('.', ':').matches(Regex("""^(\d{1,2}:)?\d{1,2}:\d{2}$"""))) {
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = song.album,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 13.sp,
-                        color = if (song.albumBrowseId != null) Accent else TextMuted
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(enabled = song.albumBrowseId != null) {
-                        song.albumBrowseId?.let { onNavigateToAlbum(it) }
-                    }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // ── 4. Bilah Progres Kustom Tanpa Slider Bawaan Material ──────────────
-        CustomProgressBar(
-            progress = progress,
-            songDurationMs = song.durationMs,
-            onSeek = onSeek
-        )
-
-        Spacer(modifier = Modifier.height(28.dp))
-
-        // ── 5. Baris Kontrol: Acak, Sebelumnya, Putar/Jeda, Berikutnya, Ulang ───
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Tombol Acak (Shuffle)
-            BouncyIconButton(
-                icon = AppIcons.Shuffle,
-                contentDescription = if (isShuffle) "Mode acak aktif" else "Mode acak nonaktif",
-                tint = if (isShuffle) Accent else TextSecondary,
-                onClick = onToggleShuffle
-            )
-
-            // Tombol Sebelumnya (Skip Previous)
-            BouncyIconButton(
-                icon = AppIcons.SkipPrevious,
-                contentDescription = "Lagu sebelumnya",
-                tint = TextPrimary,
-                onClick = onPrevious
-            )
-
-            // Tombol Putar / Jeda Besar 72dp (FloatingGlass)
-            BigPlayPauseButton(
-                isPlaying = isPlaying,
-                isBuffering = isBuffering,
-                onClick = onTogglePlayPause
-            )
-
-            // Tombol Berikutnya (Skip Next)
-            BouncyIconButton(
-                icon = AppIcons.SkipNext,
-                contentDescription = "Lagu berikutnya",
-                tint = TextPrimary,
-                onClick = onNext
-            )
-
-            // Tombol Ulang (Repeat)
-            BouncyIconButton(
-                icon = AppIcons.Repeat,
-                contentDescription = when (repeatMode) {
-                    RepeatMode.OFF -> "Ulang nonaktif"
-                    RepeatMode.ALL -> "Ulang semua lagu"
-                    RepeatMode.ONE -> "Ulang satu lagu"
-                },
-                tint = if (repeatMode != RepeatMode.OFF) Accent else TextSecondary,
-                onClick = onChangeRepeatMode
-            )
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // ── 6. Baris Sekunder: Favorit, Share, Timer, Antrean, dan Bareng ──────────────────
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            BouncyIconButton(
-                icon = if (isFavorite) AppIcons.FavoriteFilled else AppIcons.Favorite,
-                contentDescription = if (isFavorite) "Hapus dari favorit" else "Tambah ke favorit",
-                tint = if (isFavorite) Accent else TextSecondary,
-                onClick = onToggleFavorite
-            )
-
-            // TAMBAHAN: Tombol Bagikan (Hanya muncul jika lagu online)
-            if (!song.videoId.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(16.dp)) // Jarak sedikit dirapatkan
-                BouncyIconButton(
-                    icon = AppIcons.Share,
-                    contentDescription = "Bagikan lagu",
-                    tint = TextSecondary,
-                    onClick = {
-                        val shareText = "${song.title} - ${song.artist}\nhttps://music.youtube.com/watch?v=${song.videoId}"
-                        val sendIntent = Intent().apply {
-                            action = Intent.ACTION_SEND
-                            putExtra(Intent.EXTRA_TEXT, shareText)
-                            type = "text/plain"
-                        }
-                        val shareIntent = Intent.createChooser(sendIntent, "Bagikan lagu")
-                        context.startActivity(shareIntent)
-                    }
-                )
-            }
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            // Tombol Timer Tidur
-            BouncyIconButton(
-                icon = AppIcons.Timer,
-                contentDescription = "Timer tidur",
-                tint = if (sleepTimerState.isActive) Accent else TextSecondary,
-                onClick = { showTimerSheet = true }
-            )
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            BouncyIconButton(
-                icon = AppIcons.QueueMusic,
-                contentDescription = "Antrean",
-                tint = if (showQueueSheet) Accent else TextSecondary,
-                onClick = { showQueueSheet = true }
-            )
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                BouncyIconButton(
-                    icon = AppIcons.Group,
-                    contentDescription = "Dengar bareng",
-                    tint = if (isTogetherConnected) Accent else TextSecondary,
-                    onClick = { showTogetherSheet = true }
-                )
-                if (isTogetherConnected) {
-                    Text(
-                        text = "Mendengar bareng",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Accent
+        if (showLyrics) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Background.copy(alpha = 0.95f),
+                                Background.copy(alpha = 0.7f),
+                                Color.Transparent
+                            )
                         )
                     )
-                }
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                TopLyricsBar(
+                    song = song,
+                    isFavorite = isFavorite,
+                    onToggleFavorite = onToggleFavorite,
+                    onOpenAddToPlaylist = onOpenAddToPlaylist,
+                    onNavigateToArtist = onNavigateToArtist
+                )
             }
         }
 
-        // TAMBAHAN: Label Timer Aktif
-        if (sleepTimerState.isActive) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = if (sleepTimerState.isUntilEndOfSong) "Timer: Sampai lagu selesai"
-                else "Timer ${formatDurasi(sleepTimerState.remainingMs)}",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Accent
-                )
-            )
-        }
+        // ── Panel Kontrol Bawah ──
+        AnimatedVisibility(
+            visible = !showLyrics || isControlsVisible,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            // Box ini berfungsi sebagai wadah gradasi statis agar tidak ikut berubah-ubah saat tinggi Column berubah
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Background.copy(alpha = 0.85f),
+                                Background // Solid di paling bawah
+                            )
+                        )
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 8.dp) // Padding dikecilkan agar turun
+                ) {
+                    if (!showLyrics) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = 26.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextPrimary
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = song.artist,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable(enabled = song.artistBrowseId != null) {
+                                        song.artistBrowseId?.let { onNavigateToArtist(it) }
+                                    }
+                                )
+                            }
 
-        // ── 7. Ruang Kosong Bawah ─────────────────────────────────────────────
-        Spacer(modifier = Modifier.height(20.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BouncyIconButton(
+                                    icon = if (isFavorite) AppIcons.FavoriteFilled else AppIcons.Favorite,
+                                    contentDescription = "Favorit",
+                                    tint = if (isFavorite) Accent else TextPrimary,
+                                    onClick = onToggleFavorite
+                                )
+                                BouncyIconButton(
+                                    icon = AppIcons.MoreVert,
+                                    contentDescription = "Menu",
+                                    tint = TextPrimary,
+                                    onClick = onOpenAddToPlaylist
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
+
+                    // Progress Bar
+                    AnimatedVisibility(
+                        visible = !showLyrics || isProgressBarVisible,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        CustomProgressBar(
+                            progress = progress,
+                            songDurationMs = song.durationMs,
+                            onSeek = {
+                                onSeek(it)
+                                interactionTrigger++
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // ── Baris Kontrol Utama ──
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        BouncyIconButton(
+                            icon = AppIcons.Shuffle,
+                            contentDescription = "Acak",
+                            tint = if (isShuffle) Accent else TextSecondary.copy(alpha = 0.6f),
+                            iconSize = 26.dp,
+                            onClick = onToggleShuffle
+                        )
+
+                        BouncyIconButton(
+                            icon = AppIcons.SkipPrevious,
+                            contentDescription = "Sebelumnya",
+                            tint = TextPrimary,
+                            iconSize = 36.dp,
+                            onClick = onPrevious
+                        )
+
+                        BigPlayPauseButton(
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
+                            onClick = onTogglePlayPause
+                        )
+
+                        // Tombol Next: SELALU TAMPIL (Tidak dibungkus AnimatedVisibility)
+                        BouncyIconButton(
+                            icon = AppIcons.SkipNext,
+                            contentDescription = "Berikutnya",
+                            tint = TextPrimary,
+                            iconSize = 36.dp,
+                            onClick = onNext
+                        )
+
+                        Box(contentAlignment = Alignment.Center) {
+                            BouncyIconButton(
+                                icon = AppIcons.Repeat,
+                                contentDescription = "Ulang",
+                                tint = if (repeatMode != RepeatMode.OFF) Accent else TextSecondary.copy(alpha = 0.6f),
+                                iconSize = 26.dp,
+                                onClick = onChangeRepeatMode
+                            )
+                            if (repeatMode == RepeatMode.ONE) {
+                                Text(
+                                    text = "1",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Accent,
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .offset(x = 8.dp, y = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // ── Baris Bawah (Lirik, Bareng, Antrean) ──
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        BouncyIconButton(
+                            icon = AppIcons.Mic,
+                            contentDescription = "Lirik",
+                            tint = if (showLyrics) Accent else TextSecondary.copy(alpha = 0.85f),
+                            iconSize = 30.dp,
+                            minTouchSize = 56.dp,
+                            onClick = {
+                                showLyrics = !showLyrics
+                                if (showLyrics) {
+                                    isControlsVisible = true
+                                    interactionTrigger++
+                                }
+                            }
+                        )
+
+                        // Tombol Bareng (Hilang saat auto-hide)
+                        Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !showLyrics || isProgressBarVisible,
+                                enter = fadeIn(),
+                                exit = fadeOut()
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    BouncyIconButton(
+                                        icon = AppIcons.Group,
+                                        contentDescription = "Bareng",
+                                        tint = if (isTogetherConnected) Accent else TextSecondary.copy(alpha = 0.85f),
+                                        iconSize = 30.dp,
+                                        minTouchSize = 56.dp,
+                                        onClick = { showTogetherSheet = true }
+                                    )
+                                    if (isTogetherConnected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 6.dp, end = 6.dp)
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Accent)
+                                                .border(1.5.dp, Background, CircleShape)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Tombol Antrean (Hilang saat auto-hide)
+                        Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !showLyrics || isProgressBarVisible,
+                                enter = fadeIn(),
+                                exit = fadeOut()
+                            ) {
+                                BouncyIconButton(
+                                    icon = AppIcons.QueueMusic,
+                                    contentDescription = "Antrean",
+                                    tint = TextSecondary.copy(alpha = 0.85f),
+                                    iconSize = 30.dp,
+                                    minTouchSize = 56.dp,
+                                    onClick = { showQueueSheet = true }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp)) // Spacer bawah tipis
+                }
+            }
+        }
     }
 
     if (showQueueSheet) {
@@ -495,90 +498,94 @@ fun PlayerScreen(
             onDismiss = { showTogetherSheet = false }
         )
     }
+}
 
-    // TAMBAHAN: Bottom Sheet Timer Tidur
-    if (showTimerSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTimerSheet = false },
-            sheetState = rememberModalBottomSheetState(),
-            containerColor = Surface,
-            contentColor = TextPrimary
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
-            ) {
-                Text(
-                    text = "Timer Tidur",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
-                )
-                Spacer(modifier = Modifier.height(16.dp))
+@Composable
+private fun TopLyricsBar(
+    song: Song,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onOpenAddToPlaylist: () -> Unit,
+    onNavigateToArtist: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AlbumArt(
+            song = song,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(8.dp)),
+            shape = RoundedCornerShape(8.dp),
+            sizeDp = 48.dp,
+            customSizePx = 150
+        )
 
-                if (sleepTimerState.isActive) {
-                    Text(
-                        text = if (sleepTimerState.isUntilEndOfSong) "Berhenti setelah lagu ini selesai"
-                        else "Sisa waktu: ${formatDurasi(sleepTimerState.remainingMs)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            color = Accent,
-                            fontSize = 16.sp
-                        )
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = {
-                            onCancelSleepTimer()
-                            showTimerSheet = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = SurfaceHigh)
-                    ) {
-                        Text("Matikan timer", color = TextPrimary)
-                    }
-                } else {
-                    val options = listOf(15, 30, 45, 60, 120)
-                    options.forEach { mins ->
-                        Text(
-                            text = if (mins >= 60) "${mins / 60} jam" else "$mins menit",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, color = TextPrimary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSetSleepTimer(mins)
-                                    showTimerSheet = false
-                                }
-                                .padding(vertical = 14.dp)
-                        )
-                    }
-                    Text(
-                        text = "Sampai lagu ini selesai",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, color = TextPrimary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onSetSleepTimerUntilEnd()
-                                showTimerSheet = false
-                            }
-                            .padding(vertical = 14.dp)
-                    )
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = song.artist,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondary
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(enabled = song.artistBrowseId != null) {
+                    song.artistBrowseId?.let { onNavigateToArtist(it) }
                 }
-                Spacer(modifier = Modifier.height(32.dp))
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .clickable { onOpenAddToPlaylist() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.MoreVert,
+                    contentDescription = "Menu",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .clickable { onToggleFavorite() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) AppIcons.FavoriteFilled else AppIcons.Favorite,
+                    contentDescription = "Favorit",
+                    tint = if (isFavorite) Accent else TextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
 }
 
-/**
- * Bilah progres kustom (tanpa Slider bawaan Material):
- * - Jalur 4dp warna Border
- * - Bagian terisi warna TextPrimary
- * - Bulatan penanda 12dp yang membesar menjadi 16dp saat disentuh/digeser
- * - Teks waktu berjalan dan sisa waktu format m:ss di bawahnya
- */
 @Composable
 private fun CustomProgressBar(
     progress: Float,
@@ -594,8 +601,8 @@ private fun CustomProgressBar(
     val thumbSize by animateDpAsState(
         targetValue = if (isDragging) 16.dp else 12.dp,
         animationSpec = spring(
-            dampingRatio = Motion.Bouncy.dampingRatio,
-            stiffness = Motion.Bouncy.stiffness
+            dampingRatio = 0.8f,
+            stiffness = 400f
         ),
         label = "thumb_size"
     )
@@ -604,7 +611,7 @@ private fun CustomProgressBar(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp)
+                .height(24.dp)
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onPress = { offset ->
@@ -643,25 +650,22 @@ private fun CustomProgressBar(
             val density = LocalDensity.current
             val thumbSizePx = with(density) { thumbSize.toPx() }
 
-            // Jalur dasar 4dp warna Border
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Border)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(SurfaceHigh)
             )
 
-            // Bagian terisi 4dp warna TextPrimary
             Box(
                 modifier = Modifier
                     .fillMaxWidth(activeProgress)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
                     .background(TextPrimary)
             )
 
-            // Bulatan penanda 12dp / 16dp
             val thumbOffset = ((widthPx * activeProgress) - (thumbSizePx / 2f))
                 .coerceIn(0f, (widthPx - thumbSizePx).coerceAtLeast(0f))
 
@@ -674,9 +678,9 @@ private fun CustomProgressBar(
             )
         }
 
-        // Teks waktu berjalan dan sisa waktu (format m:ss)
+        Spacer(modifier = Modifier.height(8.dp))
+
         val currentMs = (activeProgress * songDurationMs).toLong().coerceAtLeast(0L)
-        val remainingMs = ((1f - activeProgress) * songDurationMs).toLong().coerceAtLeast(0L)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -685,15 +689,14 @@ private fun CustomProgressBar(
             Text(
                 text = formatDurasi(currentMs),
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = TextSecondary
                 )
             )
-
             Text(
-                text = "-${formatDurasi(remainingMs)}",
+                text = formatDurasi(songDurationMs),
                 style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = TextSecondary
                 )
             )
@@ -701,10 +704,6 @@ private fun CustomProgressBar(
     }
 }
 
-/**
- * Tombol putar / jeda bulat besar 72dp memakai FloatingGlass,
- * dengan animasi skala saat pergantian ikon dan efek pegas saat ditekan.
- */
 @Composable
 private fun BigPlayPauseButton(
     isPlaying: Boolean,
@@ -717,15 +716,15 @@ private fun BigPlayPauseButton(
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.85f else 1f,
         animationSpec = spring(
-            dampingRatio = Motion.Bouncy.dampingRatio,
-            stiffness = Motion.Bouncy.stiffness
+            dampingRatio = 0.8f,
+            stiffness = 400f
         ),
         label = "big_play_scale"
     )
 
-    FloatingGlass(
+    Box(
         modifier = modifier
-            .size(72.dp)
+            .size(80.dp)
             .scale(scale)
             .pointerInput(Unit) {
                 detectTapGestures(
@@ -739,64 +738,49 @@ private fun BigPlayPauseButton(
                     }
                 )
             },
-        shape = CircleShape
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(32.dp),
-                    color = TextPrimary,
-                    strokeWidth = 3.dp
-                )
-            } else {
-                AnimatedContent(
-                    targetState = isPlaying,
-                    transitionSpec = {
-                        (scaleIn(animationSpec = tween(150)) + fadeIn(animationSpec = tween(150)))
-                            .togetherWith(scaleOut(animationSpec = tween(150)) + fadeOut(animationSpec = tween(150)))
-                    },
-                    label = "play_pause_transition"
-                ) { playing ->
-                    Icon(
-                        imageVector = if (playing) AppIcons.Pause else AppIcons.Play,
-                        contentDescription = if (playing) "Jeda pemutaran" else "Lanjutkan pemutaran",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-            }
+        if (isBuffering) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(40.dp),
+                color = TextPrimary,
+                strokeWidth = 3.dp
+            )
+        } else {
+            Icon(
+                imageVector = if (isPlaying) AppIcons.Pause else AppIcons.Play,
+                contentDescription = if (isPlaying) "Jeda" else "Putar",
+                tint = TextPrimary,
+                modifier = Modifier.size(56.dp)
+            )
         }
     }
 }
 
-/**
- * Tombol ikon dengan animasi spring saat ditekan dan target sentuh minimal 48dp.
- */
 @Composable
 private fun BouncyIconButton(
     icon: ImageVector,
     contentDescription: String,
     tint: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
+    minTouchSize: androidx.compose.ui.unit.Dp = 48.dp
 ) {
     var isPressed by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.80f else 1f,
         animationSpec = spring(
-            dampingRatio = Motion.Bouncy.dampingRatio,
-            stiffness = Motion.Bouncy.stiffness
+            dampingRatio = 0.8f,
+            stiffness = 400f
         ),
         label = "icon_btn_scale"
     )
 
     Box(
         modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .sizeIn(minWidth = minTouchSize, minHeight = minTouchSize)
             .scale(scale)
             .semantics { role = Role.Button }
             .pointerInput(Unit) {
@@ -817,75 +801,108 @@ private fun BouncyIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(iconSize)
         )
     }
 }
 
-
-/**
- * Panel tampilan lirik lagu:
- * - Memuat: indikator putar warna aksen
- * - Tidak tersedia: teks "Lirik tidak tersedia"
- * - Instrumental: teks "Lagu instrumental"
- * - Teks biasa: teks lirik yang dapat digulir tanpa sorotan
- * - Tersinkron: daftar baris lirik dengan baris aktif disorot terang dan besar,
- *   otomatis menggulir ke tengah, dan dapat diketuk untuk melompat ke waktu tersebut.
- */
 @Composable
 private fun LyricsPanel(
+    song: Song,
     lyricsState: LyricsUiState,
     currentPositionMs: Long,
+    onToggleControls: () -> Unit,
     onSeekToPosition: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
+        modifier = modifier
+            .clipToBounds()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onToggleControls() }
+                )
+            }
     ) {
+        Box(modifier = Modifier.fillMaxSize().background(Background))
+
+        AlbumArt(
+            song = song,
+            modifier = Modifier
+                .fillMaxSize()
+                .scale(1.3f)
+                .blur(50.dp),
+            shape = RoundedCornerShape(0.dp),
+            sizeDp = 1000.dp,
+            customSizePx = 1500
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+        )
+
         when (lyricsState) {
             is LyricsUiState.Loading -> {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(32.dp),
-                    color = Accent,
-                    strokeWidth = 2.5.dp
-                )
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(32.dp),
+                        color = Accent,
+                        strokeWidth = 2.5.dp
+                    )
+                }
             }
             is LyricsUiState.NotFound -> {
-                Text(
-                    text = "Lirik tidak tersedia",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 15.sp,
-                        color = TextSecondary
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Lirik tidak tersedia",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            color = TextSecondary
+                        )
                     )
-                )
+                }
             }
             is LyricsUiState.Instrumental -> {
-                Text(
-                    text = "Lagu instrumental",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 15.sp,
-                        color = TextSecondary
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Lagu instrumental",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            color = TextSecondary
+                        )
                     )
-                )
+                }
             }
             is LyricsUiState.Plain -> {
                 val scrollState = rememberScrollState()
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp)
+                        .padding(horizontal = 24.dp, vertical = 16.dp)
+                        .verticalScroll(scrollState)
                 ) {
+                    Text(
+                        text = "Lirik tidak tersinkron",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            color = TextSecondary.copy(alpha = 0.7f),
+                            fontWeight = FontWeight.Medium
+                        ),
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+
                     Text(
                         text = lyricsState.text,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 24.sp,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 18.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.Medium,
                             color = TextPrimary
                         ),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -900,45 +917,91 @@ private fun LyricsPanel(
 
                 LaunchedEffect(activeIndex) {
                     if (lines.isNotEmpty() && activeIndex in lines.indices) {
-                        listState.animateScrollToItem(
-                            index = activeIndex,
-                            scrollOffset = 0
-                        )
+                        listState.animateScrollToItem(index = activeIndex)
                     }
                 }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 140.dp, horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    itemsIndexed(lines) { index, line ->
-                        val isActive = index == activeIndex
-                        val lineAlpha by animateFloatAsState(
-                            targetValue = if (isActive) 1f else 0.35f,
-                            animationSpec = spring(
-                                dampingRatio = Motion.Gentle.dampingRatio,
-                                stiffness = Motion.Gentle.stiffness
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val shiftUp = 100.dp
+                    val topPadding = (maxHeight / 2) - shiftUp
+                    val bottomPadding = (maxHeight / 2) + shiftUp
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                top = topPadding,
+                                bottom = bottomPadding,
+                                start = 32.dp,
+                                end = 32.dp
                             ),
-                            label = "lyric_alpha_$index"
+                            verticalArrangement = Arrangement.spacedBy(32.dp),
+                            horizontalAlignment = Alignment.Start
+                        ) {
+                            itemsIndexed(lines) { index, line ->
+                                val isActive = index == activeIndex
+
+                                val textColor by animateColorAsState(
+                                    targetValue = if (isActive) TextPrimary else TextSecondary.copy(alpha = 0.3f),
+                                    animationSpec = spring(
+                                        dampingRatio = 0.8f,
+                                        stiffness = 400f
+                                    ),
+                                    label = "lyric_color_$index"
+                                )
+
+                                Text(
+                                    text = line.text,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontFamily = FontFamily.SansSerif,
+                                        fontSize = 42.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-1).sp,
+                                        color = textColor,
+                                        lineHeight = 52.sp
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onSeekToPosition(line.timeMs)
+                                        }
+                                        .padding(vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.35f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Background.copy(alpha = 0.95f),
+                                            Background.copy(alpha = 0.7f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
                         )
 
-                        Text(
-                            text = line.text,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = if (isActive) 19.sp else 15.sp,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isActive) TextPrimary else TextSecondary
-                            ),
-                            textAlign = TextAlign.Center,
+                        Box(
                             modifier = Modifier
+                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSeekToPosition(line.timeMs) }
-                                .padding(vertical = 6.dp, horizontal = 8.dp)
-                                .graphicsLayer { alpha = lineAlpha }
+                                .fillMaxHeight(0.45f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            Background.copy(alpha = 0.7f),
+                                            Background.copy(alpha = 0.95f)
+                                        )
+                                    )
+                                )
                         )
                     }
                 }

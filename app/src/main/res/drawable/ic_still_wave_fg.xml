@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gelombang atas: warna aksen -->
+    <path
+        android:pathData="M24,42 C34.93,32.67 43.07,32.67 54,42 C64.93,51.33 73.07,51.33 84,42"
+        android:strokeColor="#FF4F5E"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Gelombang bawah: abu solid, fase berlawanan -->
+    <path
+        android:pathData="M24,66 C34.93,75.33 43.07,75.33 54,66 C64.93,56.67 73.07,56.67 84,66"
+        android:strokeColor="#8E8E96"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

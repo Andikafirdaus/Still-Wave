@@ -6,7 +6,7 @@ package com.example.still_wave_music_player.ui.navigation
 sealed class Screen(val route: String, val title: String) {
     data object Beranda : Screen("beranda", "Beranda")
     data object Pustaka : Screen("pustaka", "Pustaka")
-    data object Together : Screen("together", "Bersama") // <-- MENU BARU
+    data object Together : Screen("together", "Bersama")
     data object Cari    : Screen("cari", "Cari")
 
     data object Artis : Screen("artis/{browseId}", "Artis") {
@@ -19,5 +19,10 @@ sealed class Screen(val route: String, val title: String) {
 
     data object DaftarPutar : Screen("daftarputar/{id}", "Daftar Putar") {
         fun createRoute(id: Long): String = "daftarputar/$id"
+    }
+
+    // ── PASTIKAN BAGIAN INI ADA DI DALAM SEALED CLASS ──
+    data object Mood : Screen("mood/{moodName}", "Suasana") {
+        fun createRoute(moodName: String): String = "mood/$moodName"
     }
 }

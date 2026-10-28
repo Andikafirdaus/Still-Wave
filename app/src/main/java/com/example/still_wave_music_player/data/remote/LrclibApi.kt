@@ -50,6 +50,17 @@ object LrclibApi {
     }
 
     /**
+     * Pembersihan agresif nama artis untuk pencarian cadangan.
+     */
+    fun cleanArtistAggressive(artist: String): String {
+        var cleaned = cleanArtist(artist)
+        cleaned = cleaned.replace(Regex("""\[.*?\]"""), "")
+        cleaned = cleaned.replace(Regex("""\s*-\s*.*?(?:topic|vevo).*$""", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(MULTI_SPACE_REGEX, " ")
+        return cleaned.trim()
+    }
+
+    /**
      * Membersihkan judul dari teks dalam kurung yang memuat kata kunci terlarang
      * (official, video, audio, lyrics, lirik, mv, hd, remaster, live).
      */
@@ -61,6 +72,24 @@ object LrclibApi {
             if (hasForbidden) "" else matchResult.value
         }
         cleaned = MULTI_SPACE_REGEX.replace(cleaned, " ")
+        return cleaned.trim()
+    }
+
+    /**
+     * Pembersihan agresif judul lagu: membuang "(Official Video)", "(Official Audio)", "(Lyrics)",
+     * "- Remastered ...", "[...]", "feat./ft. ...", dan bagian setelah "-" yang memuat tahun/remaster.
+     */
+    fun cleanTitleAggressive(title: String): String {
+        var cleaned = title
+        // Buang teks dalam tanda kurung siku [...] sepenuhnya
+        cleaned = cleaned.replace(Regex("""\[.*?\]"""), "")
+        // Buang teks dalam tanda kurung biasa yang memuat official, video, audio, lyrics, dsb
+        cleaned = cleaned.replace(Regex("""\(.*?(?:official|video|audio|lyrics|lirik|mv|hd|remaster|live).*?\)""", RegexOption.IGNORE_CASE), "")
+        // Buang bagian setelah " - " yang berisi tahun atau remaster atau live
+        cleaned = cleaned.replace(Regex("""\s*-\s*.*?(?:remaster|live|\b\d{4}\b).*$""", RegexOption.IGNORE_CASE), "")
+        // Buang feat./ft./featuring beserta kelanjutannya
+        cleaned = cleaned.replace(Regex("""\s+(?:feat\.?|ft\.?|featuring)\s+.*$""", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(MULTI_SPACE_REGEX, " ")
         return cleaned.trim()
     }
 
@@ -91,10 +120,44 @@ object LrclibApi {
 
             // Percobaan 2 (jika 404): GET /api/search?q=<judul artis>
             val searchQuery = "$cleanedTitle $cleanedArtist".trim()
-            val searchResult = executeSearchRequest(searchQuery, durationSeconds)
+            val searchResult = executeSearchRequest(searchQuery, durationSeconds, maxDiffSeconds = 5)
             Result.success(searchResult)
         } catch (e: Exception) {
             Log.e(TAG, "Gagal mengambil lirik dari LRCLIB: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Mengambil lirik lagu dari LRCLIB menggunakan judul dan artis yang dibersihkan secara agresif
+     * (buang Official Video, Lyrics, Remastered, kurung siku, feat/ft, dsb).
+     */
+    suspend fun fetchLyricsCleaned(
+        title: String,
+        artist: String,
+        album: String?,
+        durationMs: Long
+    ): Result<LrclibResponse?> = withContext(Dispatchers.IO) {
+        val cleanedTitle = cleanTitleAggressive(title)
+        val cleanedArtist = cleanArtistAggressive(artist)
+        val cleanedAlbum = album?.trim().orEmpty()
+        val durationSeconds = if (durationMs > 0L) (durationMs / 1000L).toInt() else 0
+
+        if (cleanedTitle.isEmpty()) {
+            return@withContext Result.success(null)
+        }
+
+        try {
+            val getResult = executeGetRequest(cleanedTitle, cleanedArtist, cleanedAlbum, durationSeconds)
+            if (getResult != null) {
+                return@withContext Result.success(getResult)
+            }
+
+            val searchQuery = "$cleanedTitle $cleanedArtist".trim()
+            val searchResult = executeSearchRequest(searchQuery, durationSeconds, maxDiffSeconds = 5)
+            Result.success(searchResult)
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal mengambil lirik LRCLIB dibersihkan: ${e.message}")
             Result.failure(e)
         }
     }
@@ -137,7 +200,11 @@ object LrclibApi {
         return parseResponseObject(json)
     }
 
-    private fun executeSearchRequest(query: String, durationSeconds: Int): LrclibResponse? {
+    private fun executeSearchRequest(
+        query: String,
+        durationSeconds: Int,
+        maxDiffSeconds: Int = 5
+    ): LrclibResponse? {
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
         val urlString = "$BASE_URL/search?q=$encodedQuery"
 
@@ -170,8 +237,8 @@ object LrclibApi {
                 0
             }
 
-            // Batas maksimal selisih durasi 3 detik (jika durasi lagu diketahui)
-            if (durationSeconds > 0 && diff > 3) {
+            // Batas maksimal selisih durasi (default 5 detik jika durasi diketahui)
+            if (durationSeconds > 0 && diff > maxDiffSeconds) {
                 continue
             }
 

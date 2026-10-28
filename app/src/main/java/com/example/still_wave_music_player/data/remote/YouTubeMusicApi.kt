@@ -34,6 +34,7 @@ object YouTubeMusicApi {
     const val PARAMS_ALBUMS = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
 
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+    private const val SUGGESTIONS_URL = "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false"
     private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
     private const val BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
@@ -203,6 +204,102 @@ object YouTubeMusicApi {
     }
 
     /**
+     * Mengambil saran pencarian otomatis dari endpoint InnerTube YouTube Music.
+     * Mengembalikan Result berisi daftar kata/frasa saran (String).
+     */
+    suspend fun getSearchSuggestions(kueri: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        val trimmedQuery = kueri.trim()
+        if (trimmedQuery.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+
+        try {
+            val requestBody = buildSuggestionsRequestBody(trimmedQuery)
+            val responseText = executePostRequest(SUGGESTIONS_URL, requestBody)
+            val suggestions = parseSuggestionsFromResponse(responseText)
+            Result.success(suggestions)
+        } catch (e: UnknownHostException) {
+            Log.e(TAG, "Saran YouTube Music gagal: tidak ada internet (${e.message})")
+            Result.failure(Exception("Tidak ada koneksi internet"))
+        } catch (e: SocketTimeoutException) {
+            Log.e(TAG, "Saran YouTube Music gagal: batas waktu terlampaui (${e.message})")
+            Result.failure(Exception("Koneksi terlalu lama"))
+        } catch (e: HttpException) {
+            Log.e(TAG, "Saran YouTube Music gagal: ${e.message}")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Saran YouTube Music gagal: ${e.message}")
+            Result.failure(Exception("Gagal memuat saran"))
+        }
+    }
+
+    /**
+     * Mengambil lirik lagu bawaan YouTube Music dari tab Lirik respon "next" lalu browse lyrics.
+     * Mengembalikan teks lirik polos tanpa waktu jika tersedia.
+     */
+    suspend fun fetchLyrics(videoId: String): Result<String?> = withContext(Dispatchers.IO) {
+        val trimmedId = videoId.trim()
+        if (trimmedId.isEmpty()) return@withContext Result.success(null)
+
+        try {
+            val responseText = executePostRequest(NEXT_URL, buildWatchNextLyricsRequestBody(trimmedId))
+            val root = JSONObject(responseText)
+            val tabs = root.optJSONObject("contents")
+                ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+                ?.optJSONObject("tabbedRenderer")
+                ?.optJSONObject("watchNextTabbedResultsRenderer")
+                ?.optJSONArray("tabs") ?: return@withContext Result.success(null)
+
+            var lyricsBrowseId: String? = null
+            for (i in 0 until tabs.length()) {
+                val tab = tabs.optJSONObject(i)?.optJSONObject("tabRenderer") ?: continue
+                val title = tab.optString("title").lowercase(Locale.ROOT)
+                val browseId = tab.optJSONObject("endpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optString("browseId")
+
+                if (browseId != null && (title.contains("lirik") || title.contains("lyric") || browseId.startsWith("MPLY"))) {
+                    lyricsBrowseId = browseId
+                    break
+                }
+            }
+
+            if (lyricsBrowseId.isNullOrBlank()) {
+                return@withContext Result.success(null)
+            }
+
+            val browseText = browse(lyricsBrowseId)
+            val browseRoot = JSONObject(browseText)
+            val contents = browseRoot.optJSONObject("contents")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents") ?: return@withContext Result.success(null)
+
+            var lyricsText: String? = null
+            for (i in 0 until contents.length()) {
+                val shelf = contents.optJSONObject(i)?.optJSONObject("musicDescriptionShelfRenderer") ?: continue
+                val runs = shelf.optJSONObject("description")?.optJSONArray("runs") ?: continue
+                val sb = StringBuilder()
+                for (j in 0 until runs.length()) {
+                    val runText = runs.optJSONObject(j)?.optString("text")
+                    if (!runText.isNullOrEmpty()) {
+                        sb.append(runText)
+                    }
+                }
+                val text = sb.toString().trim()
+                if (text.isNotEmpty()) {
+                    lyricsText = text
+                    break
+                }
+            }
+
+            Result.success(lyricsText)
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal mengambil lirik YouTube Music untuk $trimmedId: ${e.message}")
+            Result.success(null)
+        }
+    }
+
+    /**
      * Mengambil data mentah browse dari YouTube Music di Dispatchers.IO.
      */
     suspend fun browse(browseId: String): String = withContext(Dispatchers.IO) {
@@ -329,6 +426,73 @@ object YouTubeMusicApi {
     }
 
     /**
+     * Membangun payload JSON untuk request saran pencarian YouTube Music.
+     */
+    private fun buildSuggestionsRequestBody(query: String): String {
+        val clientObj = JSONObject().apply {
+            put("clientName", CLIENT_NAME)
+            put("clientVersion", CLIENT_VERSION)
+            put("hl", "id")
+            put("gl", "ID")
+        }
+        val contextObj = JSONObject().apply {
+            put("client", clientObj)
+        }
+        val rootObj = JSONObject().apply {
+            put("context", contextObj)
+            put("input", query)
+        }
+        return rootObj.toString()
+    }
+
+    /**
+     * Mem-parsing daftar saran pencarian dari respons JSON YouTube Music.
+     */
+    private fun parseSuggestionsFromResponse(jsonStr: String): List<String> {
+        val list = mutableListOf<String>()
+        try {
+            val root = JSONObject(jsonStr)
+            val contents = root.optJSONArray("contents") ?: return emptyList()
+            for (i in 0 until contents.length()) {
+                val section = contents.optJSONObject(i)?.optJSONObject("searchSuggestionsSectionRenderer") ?: continue
+                val items = section.optJSONArray("contents") ?: continue
+                for (j in 0 until items.length()) {
+                    val item = items.optJSONObject(j) ?: continue
+                    val suggestionRenderer = item.optJSONObject("searchSuggestionRenderer")
+                        ?: item.optJSONObject("historySuggestionRenderer")
+                    if (suggestionRenderer != null) {
+                        val queryEndpoint = suggestionRenderer.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("searchEndpoint")
+                            ?.optString("query")
+                        if (!queryEndpoint.isNullOrBlank()) {
+                            list.add(queryEndpoint.trim())
+                            continue
+                        }
+
+                        val runs = suggestionRenderer.optJSONObject("suggestion")?.optJSONArray("runs")
+                        if (runs != null && runs.length() > 0) {
+                            val sb = StringBuilder()
+                            for (r in 0 until runs.length()) {
+                                val runText = runs.optJSONObject(r)?.optString("text")
+                                if (!runText.isNullOrEmpty()) {
+                                    sb.append(runText)
+                                }
+                            }
+                            val text = sb.toString().trim()
+                            if (text.isNotEmpty()) {
+                                list.add(text)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal mem-parsing saran YouTube Music: ${e.message}")
+        }
+        return list.distinct()
+    }
+
+    /**
      * Membangun payload JSON untuk request radio (next endpoint).
      */
     private fun buildRadioRequestBody(videoId: String): String {
@@ -347,6 +511,27 @@ object YouTubeMusicApi {
             put("playlistId", "RDAMVM$videoId")
             put("isAudioOnly", true)
             put("params", "wAEB")
+        }
+        return rootObj.toString()
+    }
+
+    /**
+     * Membangun payload JSON untuk request tab lirik next endpoint.
+     */
+    private fun buildWatchNextLyricsRequestBody(videoId: String): String {
+        val clientObj = JSONObject().apply {
+            put("clientName", CLIENT_NAME)
+            put("clientVersion", CLIENT_VERSION)
+            put("hl", "id")
+            put("gl", "ID")
+        }
+        val contextObj = JSONObject().apply {
+            put("client", clientObj)
+        }
+        val rootObj = JSONObject().apply {
+            put("context", contextObj)
+            put("videoId", videoId)
+            put("isAudioOnly", true)
         }
         return rootObj.toString()
     }
