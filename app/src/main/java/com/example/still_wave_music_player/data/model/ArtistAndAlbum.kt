@@ -77,3 +77,28 @@ data class SearchAllResult(
     val artists: List<ArtistSearchResult> = emptyList(),
     val albums: List<AlbumSearchResult> = emptyList()
 )
+
+/**
+ * Data hasil pencarian playlist online YouTube Music.
+ */
+data class OnlinePlaylistSearchResult(
+    val browseId: String,
+    val title: String,
+    val author: String? = null,
+    val songCount: String? = null,
+    val thumbnailUrl: String? = null
+)
+
+/**
+ * Rincian playlist online YouTube Music beserta lagunya.
+ */
+data class OnlinePlaylistDetails(
+    val browseId: String,
+    val title: String,
+    val author: String? = null,
+    val year: String? = null,
+    val description: String? = null,
+    val thumbnailUrl: String? = null,
+    val songs: List<Song> = emptyList()
+)
+

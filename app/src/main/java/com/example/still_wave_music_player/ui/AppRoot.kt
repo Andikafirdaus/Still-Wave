@@ -54,7 +54,6 @@ import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.ui.components.AddToPlaylistSheet
 import com.example.still_wave_music_player.ui.components.FloatingNavBar
 import com.example.still_wave_music_player.ui.components.MiniPlayer
-import com.example.still_wave_music_player.ui.components.SettingsSheet
 import com.example.still_wave_music_player.ui.components.SongOptionsSheet
 import com.example.still_wave_music_player.ui.navigation.Screen
 import com.example.still_wave_music_player.ui.screens.AlbumScreen
@@ -65,6 +64,7 @@ import com.example.still_wave_music_player.ui.screens.MoodScreen // <-- IMPORT B
 import com.example.still_wave_music_player.ui.screens.PlayerScreen
 import com.example.still_wave_music_player.ui.screens.PlaylistScreen
 import com.example.still_wave_music_player.ui.screens.SearchScreen
+import com.example.still_wave_music_player.ui.screens.SettingsScreen
 import com.example.still_wave_music_player.ui.screens.TogetherScreen
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
@@ -102,6 +102,7 @@ fun AppRoot(
     val sleepTimerState by playerViewModel.sleepTimerState.collectAsStateWithLifecycle()
     val isAutoRadioEnabled by playerViewModel.isAutoRadioEnabled.collectAsStateWithLifecycle()
     val crossfadeSeconds by playerViewModel.crossfadeSeconds.collectAsStateWithLifecycle()
+    val isLyricsEnabled by playerViewModel.isLyricsEnabled.collectAsStateWithLifecycle()
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
 
     val isFavorite by playerViewModel.isFavorite(
@@ -115,7 +116,6 @@ fun AppRoot(
     }
 
     var isPlayerOpen by rememberSaveable { mutableStateOf(false) }
-    var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
 
     // State untuk Bottom Sheets
     var songForOptions by remember { mutableStateOf<Song?>(null) }
@@ -149,6 +149,14 @@ fun AppRoot(
         playerViewModel.putar(song, list)
     }
 
+    val openSettings: () -> Unit = {
+        if (currentRoute != Screen.Pengaturan.route) {
+            navController.navigate(Screen.Pengaturan.route) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -179,7 +187,7 @@ fun AppRoot(
                             restoreState = true
                         }
                     },
-                    onOpenSettings = { isSettingsOpen = true }
+                    onOpenSettings = openSettings
                 )
             }
 
@@ -198,7 +206,7 @@ fun AppRoot(
                         isFromPlayerOptions = false
                         songForOptions = it
                     },
-                    onOpenSettings = { isSettingsOpen = true }
+                    onOpenSettings = openSettings
                 )
             }
 
@@ -239,6 +247,22 @@ fun AppRoot(
                         isFromPlayerOptions = false
                         songForOptions = it
                     }
+                )
+            }
+
+            // ── HALAMAN BARU: Pengaturan ──
+            composable(Screen.Pengaturan.route) {
+                SettingsScreen(
+                    isAutoRadioEnabled = isAutoRadioEnabled,
+                    onAutoRadioChanged = playerViewModel::setAutoRadioEnabled,
+                    crossfadeSeconds = crossfadeSeconds,
+                    onCrossfadeChanged = playerViewModel::setCrossfadeSeconds,
+                    isLyricsEnabled = isLyricsEnabled,
+                    onLyricsEnabledChanged = playerViewModel::setLyricsEnabled,
+                    sleepTimerState = sleepTimerState,
+                    onOpenTimer = { showTimerSheet = true },
+                    playerViewModel = playerViewModel,
+                    onBack = { navController.popBackStack() }
                 )
             }
 
@@ -355,6 +379,7 @@ fun AppRoot(
                     currentPositionMs = playerState.currentPositionMs,
                     lyricsState = lyricsState,
                     isBuffering = playerState.isBuffering,
+                    isLyricsEnabled = isLyricsEnabled,
                     isShuffle = playerState.isShuffle,
                     repeatMode = playerState.repeatMode,
                     isFavorite = isFavorite,
@@ -389,16 +414,6 @@ fun AppRoot(
                     }
                 )
             }
-        }
-
-        if (isSettingsOpen) {
-            SettingsSheet(
-                isAutoRadioEnabled = isAutoRadioEnabled,
-                onAutoRadioChanged = playerViewModel::setAutoRadioEnabled,
-                crossfadeSeconds = crossfadeSeconds,
-                onCrossfadeChanged = playerViewModel::setCrossfadeSeconds,
-                onDismiss = { isSettingsOpen = false }
-            )
         }
 
         // ── Bottom Sheet Opsi Lagu ──

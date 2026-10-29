@@ -9,6 +9,8 @@ sealed class Screen(val route: String, val title: String) {
     data object Together : Screen("together", "Bersama")
     data object Cari    : Screen("cari", "Cari")
 
+    data object Pengaturan : Screen("pengaturan", "Pengaturan")
+
     data object Artis : Screen("artis/{browseId}", "Artis") {
         fun createRoute(browseId: String): String = "artis/$browseId"
     }
@@ -24,5 +26,9 @@ sealed class Screen(val route: String, val title: String) {
     // ── PASTIKAN BAGIAN INI ADA DI DALAM SEALED CLASS ──
     data object Mood : Screen("mood/{moodName}", "Suasana") {
         fun createRoute(moodName: String): String = "mood/$moodName"
+    }
+
+    data object OnlinePlaylist : Screen("online_playlist/{browseId}", "Daftar Putar Online") {
+        fun createRoute(browseId: String): String = "online_playlist/$browseId"
     }
 }

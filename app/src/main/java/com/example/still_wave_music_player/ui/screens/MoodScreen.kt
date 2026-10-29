@@ -19,7 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -32,48 +33,43 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.still_wave_music_player.data.model.Song
+import coil.compose.AsyncImage
+import com.example.still_wave_music_player.data.model.OnlinePlaylistSearchResult
 import com.example.still_wave_music_player.ui.components.AppIcons
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
+import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.ui.theme.TextPrimary
 import com.example.still_wave_music_player.ui.theme.TextSecondary
-import com.example.still_wave_music_player.viewmodels.OnlineSearchUiState
-import com.example.still_wave_music_player.viewmodels.OnlineSearchViewModel
+import com.example.still_wave_music_player.viewmodels.MoodSectionUiState
+import com.example.still_wave_music_player.viewmodels.MoodViewModel
 
 /**
  * Layar Suasana (Mood):
- * Menampilkan daftar lagu berdasarkan suasana yang dipilih dari halaman Cari.
- * Menggunakan OnlineSearchViewModel untuk mencari lagu berdasarkan kata kunci suasana.
+ * Menampilkan nama suasana, tombol kembali, dan beberapa BAGIAN kumpulan playlist ala Spotify.
+ * Termasuk bagian personal "Untukmu" yang disesuaikan dengan artis teratas pengguna.
  */
 @Composable
 fun MoodScreen(
     moodName: String,
     onBack: () -> Unit,
-    onPlaySong: (Song, List<Song>) -> Unit,
-    onOpenAddToPlaylist: (Song) -> Unit = {},
-    onlineSearchViewModel: OnlineSearchViewModel = viewModel()
+    onNavigateToPlaylist: (String) -> Unit,
+    moodViewModel: MoodViewModel = viewModel()
 ) {
-    val uiState by onlineSearchViewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by moodViewModel.uiState.collectAsStateWithLifecycle()
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    // Jalankan pencarian otomatis saat layar dibuka berdasarkan nama mood
     LaunchedEffect(moodName) {
-        onlineSearchViewModel.onQueryChanged(moodName)
-    }
-
-    // Ambil list lagu dari state pencarian
-    val songs = when (val state = uiState) {
-        is OnlineSearchUiState.Berisi -> state.daftar
-        is OnlineSearchUiState.BerisiSemua -> state.hasil.songs
-        else -> emptyList()
+        moodViewModel.loadMood(moodName)
     }
 
     Box(
@@ -82,142 +78,118 @@ fun MoodScreen(
             .background(Background)
             .statusBarsPadding()
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = 8.dp,
-                bottom = 120.dp + bottomInset
-            )
-        ) {
-            // ── Header Suasana ──
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Suasana $moodName",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        ),
+        val state = uiState
+
+        if (state == null || state.isLoading) {
+            // State MEMUAT
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(32.dp),
+                    color = Accent,
+                    strokeWidth = 3.dp
+                )
+            }
+        } else if (state.isError) {
+            // State GAGAL
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Gagal memuat",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Periksa koneksi internet Anda dan coba lagi.",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        color = TextSecondary,
                         textAlign = TextAlign.Center
                     )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    // Tombol Putar & Acak
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Accent)
-                                .clickable(enabled = songs.isNotEmpty()) {
-                                    onPlaySong(songs.first(), songs)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Putar",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextPrimary
-                                )
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SurfaceHigh)
-                                .clickable(enabled = songs.isNotEmpty()) {
-                                    val shuffled = songs.shuffled()
-                                    if (shuffled.isNotEmpty()) onPlaySong(shuffled.first(), shuffled)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Acak",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextPrimary
-                                )
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Accent)
+                        .clickable { moodViewModel.loadMood(moodName, forceRefresh = true) }
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Coba lagi",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
                 }
             }
+        } else {
+            // Kumpulan section
+            val allSections = mutableListOf<MoodSectionUiState>()
+            state.forYouSection?.let { allSections.add(it) }
+            allSections.addAll(state.sections)
 
-            // ── Konten Daftar Lagu ──
-            when (val state = uiState) {
-                is OnlineSearchUiState.Memuat -> {
-                    item {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(top = 40.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                color = Accent,
-                                strokeWidth = 3.dp
-                            )
-                        }
-                    }
+            val hasAnyPlaylists = allSections.any { it.playlists.isNotEmpty() }
+
+            if (!hasAnyPlaylists) {
+                // State KOSONG
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Tidak ada daftar putar untuk suasana ini.",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    )
                 }
-                is OnlineSearchUiState.TidakAda, is OnlineSearchUiState.Kosong -> {
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = 56.dp,
+                        bottom = 120.dp + bottomInset
+                    )
+                ) {
+                    // Header Nama Suasana
                     item {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                            contentAlignment = Alignment.Center
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
                         ) {
                             Text(
-                                text = "Tidak ada lagu untuk suasana ini.",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 14.sp,
-                                    color = TextSecondary
+                                text = state.mood.title,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
                                 )
                             )
                         }
                     }
-                }
-                else -> {
-                    if (songs.isEmpty()) {
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Tidak ada lagu untuk suasana ini.",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 14.sp,
-                                        color = TextSecondary
-                                    )
-                                )
-                            }
-                        }
-                    } else {
-                        itemsIndexed(songs, key = { index, song -> song.id + index }) { index, song ->
-                            // Kita pakai ulang TrackRowItem dari HomeScreen agar desainnya seragam
-                            TrackRowItem(
-                                song = song,
-                                onClick = { onPlaySong(song, songs) },
-                                onMoreClick = { onOpenAddToPlaylist(song) },
-                                modifier = Modifier.padding(horizontal = 16.dp)
+
+                    // Iterasi setiap section yang memiliki playlist
+                    allSections.filter { it.playlists.isNotEmpty() }.forEach { section ->
+                        item(key = "section_${section.title}") {
+                            MoodSectionRow(
+                                title = section.title,
+                                playlists = section.playlists,
+                                onPlaylistClick = onNavigateToPlaylist
                             )
+                            Spacer(modifier = Modifier.height(24.dp))
                         }
                     }
                 }
@@ -235,6 +207,94 @@ fun MoodScreen(
                 imageVector = AppIcons.ArrowBack,
                 contentDescription = "Kembali",
                 tint = TextPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun MoodSectionRow(
+    title: String,
+    playlists: List<OnlinePlaylistSearchResult>,
+    onPlaylistClick: (String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary
+            ),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+        )
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            items(playlists, key = { it.browseId }) { playlist ->
+                MoodPlaylistCard(
+                    playlist = playlist,
+                    onClick = { onPlaylistClick(playlist.browseId) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoodPlaylistCard(
+    playlist: OnlinePlaylistSearchResult,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(140.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+    ) {
+        Box(
+            modifier = Modifier
+                .size(140.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(SurfaceHigh)
+        ) {
+            if (!playlist.thumbnailUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = playlist.thumbnailUrl,
+                    contentDescription = playlist.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = playlist.title,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                color = TextPrimary
+            ),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        val sub = playlist.author ?: playlist.songCount
+        if (!sub.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

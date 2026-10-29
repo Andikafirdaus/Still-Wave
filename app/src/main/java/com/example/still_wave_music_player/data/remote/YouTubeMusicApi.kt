@@ -5,6 +5,8 @@ import com.example.still_wave_music_player.data.model.AlbumDetails
 import com.example.still_wave_music_player.data.model.AlbumSearchResult
 import com.example.still_wave_music_player.data.model.ArtistDetails
 import com.example.still_wave_music_player.data.model.ArtistSearchResult
+import com.example.still_wave_music_player.data.model.OnlinePlaylistDetails
+import com.example.still_wave_music_player.data.model.OnlinePlaylistSearchResult
 import com.example.still_wave_music_player.data.model.SearchAllResult
 import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.data.model.TopResult
@@ -32,6 +34,7 @@ object YouTubeMusicApi {
     const val PARAMS_SONGS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
     const val PARAMS_ARTISTS = "EgWKAQIgAWoMEA4QChADEAQQCRAF"
     const val PARAMS_ALBUMS = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
+    const val PARAMS_PLAYLISTS = "EgWKAQIoAWoMEA4QChADEAQQCRAF"
 
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val SUGGESTIONS_URL = "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false"
@@ -42,6 +45,8 @@ object YouTubeMusicApi {
     private val searchAllCache = ConcurrentHashMap<String, SearchAllResult>()
     private val artistBrowseCache = ConcurrentHashMap<String, ArtistDetails>()
     private val albumBrowseCache = ConcurrentHashMap<String, AlbumDetails>()
+    private val playlistBrowseCache = ConcurrentHashMap<String, OnlinePlaylistDetails>()
+    private val playlistSearchCache = ConcurrentHashMap<String, List<OnlinePlaylistSearchResult>>()
 
     private class HttpException(message: String) : Exception(message)
 
@@ -204,6 +209,42 @@ object YouTubeMusicApi {
     }
 
     /**
+     * Mencari playlist dari YouTube Music di Dispatchers.IO dengan filter Playlist.
+     */
+    suspend fun searchPlaylists(kueri: String): Result<List<OnlinePlaylistSearchResult>> = withContext(Dispatchers.IO) {
+        val trimmedQuery = kueri.trim()
+        if (trimmedQuery.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+
+        val cached = playlistSearchCache[trimmedQuery]
+        if (cached != null) {
+            return@withContext Result.success(cached)
+        }
+
+        try {
+            var playlists = parsePlaylistsFromResponse(executeSearchRequest(trimmedQuery, PARAMS_PLAYLISTS))
+            if (playlists.isEmpty()) {
+                playlists = parsePlaylistsFromResponse(executeSearchRequest(trimmedQuery, null))
+            }
+            playlistSearchCache[trimmedQuery] = playlists
+            Result.success(playlists)
+        } catch (e: UnknownHostException) {
+            Log.e(TAG, "Pencarian playlist gagal: tidak ada internet (${e.message})")
+            Result.failure(Exception("Tidak ada koneksi internet"))
+        } catch (e: SocketTimeoutException) {
+            Log.e(TAG, "Pencarian playlist gagal: batas waktu terlampaui (${e.message})")
+            Result.failure(Exception("Koneksi terlalu lama"))
+        } catch (e: HttpException) {
+            Log.e(TAG, "Pencarian playlist gagal: ${e.message}")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Pencarian playlist gagal: ${e.message}")
+            Result.failure(Exception("Gagal memuat playlist"))
+        }
+    }
+
+    /**
      * Mengambil saran pencarian otomatis dari endpoint InnerTube YouTube Music.
      * Mengembalikan Result berisi daftar kata/frasa saran (String).
      */
@@ -332,6 +373,35 @@ object YouTubeMusicApi {
         } catch (e: Exception) {
             Log.e(TAG, "Browse album gagal: ${e.message}")
             Result.failure(Exception("Gagal memuat album"))
+        }
+    }
+
+    /**
+     * Mengambil rincian playlist online dari YouTube Music di Dispatchers.IO dengan cache memori sesi.
+     */
+    suspend fun browsePlaylist(browseId: String): Result<OnlinePlaylistDetails> = withContext(Dispatchers.IO) {
+        val cached = playlistBrowseCache[browseId]
+        if (cached != null) {
+            return@withContext Result.success(cached)
+        }
+
+        try {
+            val responseText = browse(browseId)
+            val details = parsePlaylistDetails(browseId, responseText)
+            playlistBrowseCache[browseId] = details
+            Result.success(details)
+        } catch (e: UnknownHostException) {
+            Log.e(TAG, "Browse playlist gagal: tidak ada internet (${e.message})")
+            Result.failure(Exception("Tidak ada koneksi internet"))
+        } catch (e: SocketTimeoutException) {
+            Log.e(TAG, "Browse playlist gagal: batas waktu terlampaui (${e.message})")
+            Result.failure(Exception("Koneksi terlalu lama"))
+        } catch (e: HttpException) {
+            Log.e(TAG, "Browse playlist gagal: ${e.message}")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Browse playlist gagal: ${e.message}")
+            Result.failure(Exception("Gagal memuat daftar putar"))
         }
     }
 
@@ -1262,6 +1332,115 @@ object YouTubeMusicApi {
     }
 
     /**
+     * Mengurai hasil pencarian playlist dari respons JSON YouTubei.
+     */
+    private fun parsePlaylistsFromResponse(jsonStr: String): List<OnlinePlaylistSearchResult> {
+        val rootJson = try {
+            JSONObject(jsonStr)
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal mengurai JSON playlist: ${e.message}")
+            return emptyList()
+        }
+
+        val renderers = mutableListOf<JSONObject>()
+        findItemRenderers(rootJson, renderers)
+        val results = mutableListOf<OnlinePlaylistSearchResult>()
+        val seenBrowseIds = mutableSetOf<String>()
+
+        for (item in renderers) {
+            val flexCols = item.optJSONArray("flexColumns") ?: continue
+            if (flexCols.length() == 0) continue
+
+            var browseId: String? = null
+            val itemNav = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+            val itemBrowseId = itemNav?.optString("browseId")
+            if (!itemBrowseId.isNullOrBlank() && (itemBrowseId.startsWith("VL") || itemBrowseId.startsWith("PL") || itemBrowseId.startsWith("RDCLAK"))) {
+                browseId = itemBrowseId
+            }
+
+            val titleObj = flexCols.optJSONObject(0)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+            val title = extractRunsText(titleObj)
+
+            val titleRuns = titleObj?.optJSONArray("runs")
+            if (titleRuns != null && titleRuns.length() > 0) {
+                val firstRun = titleRuns.optJSONObject(0)
+                val runEndpoint = firstRun?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+                val runBrowseId = runEndpoint?.optString("browseId")
+                if (browseId == null && !runBrowseId.isNullOrBlank() && (runBrowseId.startsWith("VL") || runBrowseId.startsWith("PL") || runBrowseId.startsWith("RDCLAK"))) {
+                    browseId = runBrowseId
+                }
+            }
+
+            if (browseId == null) {
+                browseId = findBrowseEndpointWithPrefix(item, "VL")
+                    ?: findBrowseEndpointWithPrefix(item, "PL")
+                    ?: findBrowseEndpointWithPrefix(item, "RDCLAK")
+            }
+
+            if (browseId.isNullOrBlank() || title.isBlank() || !seenBrowseIds.add(browseId)) {
+                continue
+            }
+
+            var author: String? = null
+            var songCount: String? = null
+            if (flexCols.length() > 1) {
+                val subtitleRuns = flexCols.optJSONObject(1)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+                    ?.optJSONArray("runs")
+                if (subtitleRuns != null) {
+                    val segs = mutableListOf<String>()
+                    val curr = StringBuilder()
+                    for (i in 0 until subtitleRuns.length()) {
+                        val r = subtitleRuns.optJSONObject(i) ?: continue
+                        val t = r.optString("text") ?: ""
+                        if (t.contains("•")) {
+                            val s = curr.toString().trim()
+                            if (s.isNotEmpty()) segs.add(s)
+                            curr.clear()
+                        } else {
+                            curr.append(t)
+                        }
+                    }
+                    val lastS = curr.toString().trim()
+                    if (lastS.isNotEmpty()) segs.add(lastS)
+
+                    val nonType = segs.filter { it.lowercase(Locale.ROOT) !in setOf("playlist", "daftar putar", "daftar lagu") }
+                    if (nonType.isNotEmpty()) {
+                        author = nonType[0]
+                        if (nonType.size > 1) {
+                            songCount = nonType.last()
+                        }
+                    }
+                }
+            }
+
+            val thumbnailObj = item.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+            val thumbnails = thumbnailObj?.optJSONArray("thumbnails")
+            var imageUrl: String? = null
+            if (thumbnails != null && thumbnails.length() > 0) {
+                val lastThumb = thumbnails.optJSONObject(thumbnails.length() - 1)
+                imageUrl = lastThumb?.optString("url")
+            }
+
+            results.add(
+                OnlinePlaylistSearchResult(
+                    browseId = browseId,
+                    title = title,
+                    author = author,
+                    songCount = songCount,
+                    thumbnailUrl = upgradeThumbnailUrl(imageUrl)
+                )
+            )
+        }
+        return results
+    }
+
+    /**
      * Mengurai rincian album dan daftar lagunya.
      */
     private fun parseAlbumDetails(browseId: String, jsonStr: String): AlbumDetails {
@@ -1389,6 +1568,196 @@ object YouTubeMusicApi {
             artistBrowseId = artistBrowseId,
             year = year,
             thumbnailUrl = albumThumbnailUrl,
+            songs = songs
+        )
+    }
+
+    /**
+     * Mengurai rincian playlist online dan daftar lagunya.
+     */
+    private fun parsePlaylistDetails(browseId: String, jsonStr: String): OnlinePlaylistDetails {
+        val rootJson = try {
+            JSONObject(jsonStr)
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal mengurai respons playlist: ${e.message}")
+            return OnlinePlaylistDetails(browseId = browseId, title = "Daftar Putar")
+        }
+
+        val header = findFirstObjectNamed(rootJson, setOf("musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer"))
+        var playlistTitle = "Daftar Putar"
+        var authorName: String? = null
+        var year: String? = null
+        var description: String? = null
+        var playlistThumbnailUrl: String? = null
+
+        if (header != null) {
+            val titleText = extractRunsText(header.optJSONObject("title"))
+            if (titleText.isNotBlank()) playlistTitle = titleText
+
+            val descText = extractRunsText(header.optJSONObject("description"))
+            if (descText.isNotBlank()) description = descText
+
+            val subtitleObj = header.optJSONObject("subtitle")
+                ?: header.optJSONObject("straplineTextOne")
+                ?: header.optJSONObject("bylineText")
+            val runs = subtitleObj?.optJSONArray("runs")
+            if (runs != null) {
+                val segs = mutableListOf<String>()
+                val curr = StringBuilder()
+                for (i in 0 until runs.length()) {
+                    val r = runs.optJSONObject(i) ?: continue
+                    val t = r.optString("text") ?: ""
+                    if (t.contains("•")) {
+                        val s = curr.toString().trim()
+                        if (s.isNotEmpty()) segs.add(s)
+                        curr.clear()
+                    } else {
+                        curr.append(t)
+                    }
+                }
+                val lastS = curr.toString().trim()
+                if (lastS.isNotEmpty()) segs.add(lastS)
+
+                val nonType = segs.filter { it.lowercase(Locale.ROOT) !in setOf("playlist", "daftar putar", "daftar lagu") }
+                if (nonType.isNotEmpty()) {
+                    authorName = nonType[0]
+                    if (nonType.size > 1 && nonType.last().matches(Regex("""^\d{4}$"""))) {
+                        year = nonType.last()
+                    }
+                }
+            }
+
+            val thumbObj = header.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+            val thumbs = thumbObj?.optJSONArray("thumbnails")
+            if (thumbs != null && thumbs.length() > 0) {
+                val lastThumb = thumbs.optJSONObject(thumbs.length() - 1)
+                playlistThumbnailUrl = upgradeThumbnailUrl(lastThumb?.optString("url"))
+            }
+        }
+
+        val renderers = mutableListOf<JSONObject>()
+        findItemRenderers(rootJson, renderers)
+        val songs = mutableListOf<Song>()
+        val seenVideoIds = mutableSetOf<String>()
+
+        for (item in renderers) {
+            val videoId = item.optString("videoId").takeIf { it.isNotBlank() }
+                ?: findWatchEndpointVideoId(item)
+            if (videoId.isNullOrBlank() || !seenVideoIds.add(videoId)) {
+                continue
+            }
+
+            val flexCols = item.optJSONArray("flexColumns") ?: continue
+            if (flexCols.length() == 0) continue
+
+            val trackTitle = extractRunsText(
+                flexCols.optJSONObject(0)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+            ).ifBlank { "Lagu ${songs.size + 1}" }
+
+            var trackArtist = authorName ?: "Artis tidak diketahui"
+            var trackAlbum: String? = null
+            var trackArtistBrowseId: String? = null
+
+            if (flexCols.length() > 1) {
+                val artistCol = flexCols.optJSONObject(1)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+                val runs = artistCol?.optJSONArray("runs")
+                if (runs != null && runs.length() > 0) {
+                    val segs = mutableListOf<String>()
+                    val curr = StringBuilder()
+                    for (i in 0 until runs.length()) {
+                        val r = runs.optJSONObject(i) ?: continue
+                        val t = r.optString("text") ?: ""
+                        val bId = r.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")
+                        if (!bId.isNullOrBlank() && bId.startsWith("UC") && trackArtistBrowseId == null) {
+                            trackArtistBrowseId = bId
+                        }
+                        if (t.contains("•")) {
+                            val s = curr.toString().trim()
+                            if (s.isNotEmpty()) segs.add(s)
+                            curr.clear()
+                        } else {
+                            curr.append(t)
+                        }
+                    }
+                    val lastS = curr.toString().trim()
+                    if (lastS.isNotEmpty()) segs.add(lastS)
+
+                    if (segs.isNotEmpty()) {
+                        trackArtist = segs[0]
+                    }
+                } else {
+                    val rawArtist = extractRunsText(artistCol)
+                    if (rawArtist.isNotBlank()) trackArtist = rawArtist
+                }
+            }
+
+            if (flexCols.length() > 2) {
+                val albumCol = flexCols.optJSONObject(2)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+                val rawAlbum = extractRunsText(albumCol)
+                if (rawAlbum.isNotBlank()) trackAlbum = rawAlbum
+            }
+
+            var durationMs = 0L
+            val fixedCols = item.optJSONArray("fixedColumns")
+            if (fixedCols != null && fixedCols.length() > 0) {
+                val durStr = extractRunsText(
+                    fixedCols.optJSONObject(0)
+                        ?.optJSONObject("musicResponsiveListItemFixedColumnRenderer")
+                        ?.optJSONObject("text")
+                )
+                if (durStr.isNotBlank()) {
+                    durationMs = parseDurationMs(durStr)
+                }
+            }
+
+            // Saring bukan musik: podcast atau mix video lebih dari 3 jam (3 * 3600 * 1000 = 10800000 ms)
+            if (durationMs > 3 * 3600 * 1000L) {
+                continue
+            }
+
+            var trackThumbUrl: String? = null
+            val thumbObj = item.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+            val thumbs = thumbObj?.optJSONArray("thumbnails")
+            if (thumbs != null && thumbs.length() > 0) {
+                val lastThumb = thumbs.optJSONObject(thumbs.length() - 1)
+                trackThumbUrl = upgradeThumbnailUrl(lastThumb?.optString("url"))
+            }
+
+            songs.add(
+                Song(
+                    id = "yt_$videoId",
+                    title = trackTitle,
+                    artist = trackArtist,
+                    album = trackAlbum ?: playlistTitle,
+                    durationMs = durationMs,
+                    thumbnailUrl = trackThumbUrl ?: playlistThumbnailUrl,
+                    contentUri = null,
+                    dateAdded = 0L,
+                    albumId = 0L,
+                    videoId = videoId,
+                    artistBrowseId = trackArtistBrowseId,
+                    albumBrowseId = null
+                )
+            )
+        }
+
+        return OnlinePlaylistDetails(
+            browseId = browseId,
+            title = playlistTitle,
+            author = authorName,
+            year = year,
+            description = description,
+            thumbnailUrl = playlistThumbnailUrl,
             songs = songs
         )
     }

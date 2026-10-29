@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.SentimentVerySatisfied
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.AlertDialog
+import com.example.still_wave_music_player.data.model.MoodData
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,23 +96,19 @@ import com.example.still_wave_music_player.viewmodels.OnlineSearchViewModel
 data class MoodTile(
     val title: String,
     val solidColor: Color,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val sampleQuery: String = title
 )
 
-val MoodTiles = listOf(
-    MoodTile("Sedih", Color(0xFF374151), Icons.Rounded.MoodBad),
-    MoodTile("Galau", Color(0xFF581C87), Icons.Rounded.SentimentNeutral),
-    MoodTile("Santai", Color(0xFF0F766E), Icons.Rounded.Spa),
-    MoodTile("Semangat", Color(0xFFC2410C), Icons.Rounded.LocalFireDepartment),
-    MoodTile("Fokus", Color(0xFF1D4ED8), Icons.Rounded.CenterFocusStrong),
-    MoodTile("Romantis", Color(0xFF9F1239), Icons.Rounded.Favorite),
-    MoodTile("Pesta", Color(0xFFA21CAF), Icons.Rounded.Celebration),
-    MoodTile("Tidur", Color(0xFF1F2937), Icons.Rounded.NightsStay),
-    MoodTile("Bahagia", Color(0xFFA16207), Icons.Rounded.SentimentVerySatisfied),
-    MoodTile("Pikiran", Color(0xFF6B21A8), Icons.Rounded.Psychology),
-    MoodTile("Nongkrong", Color(0xFF78350F), Icons.Rounded.Coffee),
-    MoodTile("Senja", Color(0xFFC2410C), Icons.Rounded.WbTwilight)
-)
+val MoodTiles = MoodData.moods.map { mood ->
+    val sampleKeyword = mood.sections.firstOrNull()?.searchKeyword ?: mood.title
+    MoodTile(
+        title = mood.title,
+        solidColor = mood.solidColor,
+        icon = mood.icon,
+        sampleQuery = sampleKeyword
+    )
+}
 
 @Composable
 fun SearchScreen(
@@ -922,36 +919,64 @@ private fun MoodCard(
     tile: MoodTile,
     onClick: () -> Unit
 ) {
+    var coverUrl by remember(tile.title) { mutableStateOf<String?>(null) }
+    var hasError by remember(tile.title) { mutableStateOf(false) }
+
+    LaunchedEffect(tile.sampleQuery) {
+        val res = YouTubeMusicApi.searchPlaylists(tile.sampleQuery)
+        val firstWithThumb = res.getOrNull()?.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }
+        coverUrl = firstWithThumb?.thumbnailUrl
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(120.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .height(110.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(tile.solidColor)
             .clickable { onClick() }
     ) {
         Text(
             text = tile.title,
             style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 16.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             ),
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(16.dp)
+                .padding(14.dp)
         )
 
-        Icon(
-            imageVector = tile.icon,
-            contentDescription = tile.title,
-            tint = Color.White.copy(alpha = 0.9f),
+        // Pojok kanan bawah: gambar sampul dimiringkan ~20 derajat, bersudut membulat, sebagian keluar dari tepi kartu (di-clip ke kartu).
+        // Jika gagal atau belum ada gambar, tampilkan ikon vektor garis tegas sebagai cadangan.
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .offset(x = 12.dp, y = 12.dp)
-                .rotate(-25f)
-                .size(64.dp)
-        )
+                .offset(x = 18.dp, y = 14.dp)
+                .rotate(-20f)
+                .size(68.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(SurfaceHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!coverUrl.isNullOrBlank() && !hasError) {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = tile.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    onError = { hasError = true }
+                )
+            } else {
+                Icon(
+                    imageVector = tile.icon,
+                    contentDescription = tile.title,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+        }
     }
 }
 
