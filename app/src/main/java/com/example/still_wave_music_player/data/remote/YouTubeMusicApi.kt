@@ -36,6 +36,9 @@ object YouTubeMusicApi {
     const val PARAMS_ALBUMS = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
     const val PARAMS_PLAYLISTS = "EgWKAQIoAWoMEA4QChADEAQQCRAF"
 
+    private const val BROWSE_ID_MOODS_AND_GENRES = "FEmusic_moods_and_genres"
+    private const val BROWSE_ID_MOODS_AND_GENRES_CATEGORY = "FEmusic_moods_and_genres_category"
+
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val SUGGESTIONS_URL = "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false"
     private const val NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
@@ -48,7 +51,194 @@ object YouTubeMusicApi {
     private val playlistBrowseCache = ConcurrentHashMap<String, OnlinePlaylistDetails>()
     private val playlistSearchCache = ConcurrentHashMap<String, List<OnlinePlaylistSearchResult>>()
 
+    @Volatile
+    private var moodCategoriesCache: Map<String, String>? = null
+
     private class HttpException(message: String) : Exception(message)
+
+    /**
+     * Mengambil daftar kategori resmi "Jenis musik & suasana" YouTube Music.
+     * Return: Map dari judul kategori (mis. "Sedih") ke params browse kategori.
+     * Hasil disimpan di cache memori sesi.
+     */
+    suspend fun browseMoodCategories(): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        moodCategoriesCache?.let { return@withContext Result.success(it) }
+        try {
+            val responseText = browse(BROWSE_ID_MOODS_AND_GENRES)
+            val map = parseMoodCategories(responseText)
+            if (map.isNotEmpty()) {
+                moodCategoriesCache = map
+            }
+            Result.success(map)
+        } catch (e: UnknownHostException) {
+            Log.e(TAG, "Kategori mood gagal: tidak ada internet (${e.message})")
+            Result.failure(Exception("Tidak ada koneksi internet"))
+        } catch (e: SocketTimeoutException) {
+            Log.e(TAG, "Kategori mood gagal: batas waktu terlampaui (${e.message})")
+            Result.failure(Exception("Koneksi terlalu lama"))
+        } catch (e: HttpException) {
+            Log.e(TAG, "Kategori mood gagal: ${e.message}")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Kategori mood gagal: ${e.message}")
+            Result.failure(Exception("Gagal memuat kategori"))
+        }
+    }
+
+    /**
+     * Mengambil isi kategori resmi "Jenis musik & suasana" berdasarkan params.
+     * Return: daftar MoodCategorySection, masing-masing berisi judul bagian dan
+     * daftar playlist resmi (browseId "VLRDCLAK..." dengan pageType MUSIC_PAGE_TYPE_PLAYLIST).
+     */
+    suspend fun browseMoodCategory(params: String): Result<List<MoodCategorySection>> =
+        withContext(Dispatchers.IO) {
+            val trimmed = params.trim()
+            if (trimmed.isEmpty()) {
+                return@withContext Result.success(emptyList())
+            }
+            try {
+                val requestBody = buildBrowseRequestBody(BROWSE_ID_MOODS_AND_GENRES_CATEGORY, trimmed)
+                val responseText = executePostRequest(BROWSE_URL, requestBody)
+                val sections = parseMoodCategoryContent(responseText)
+                Result.success(sections)
+            } catch (e: UnknownHostException) {
+                Log.e(TAG, "Isi kategori mood gagal: tidak ada internet (${e.message})")
+                Result.failure(Exception("Tidak ada koneksi internet"))
+            } catch (e: SocketTimeoutException) {
+                Log.e(TAG, "Isi kategori mood gagal: batas waktu terlampaui (${e.message})")
+                Result.failure(Exception("Koneksi terlalu lama"))
+            } catch (e: HttpException) {
+                Log.e(TAG, "Isi kategori mood gagal: ${e.message}")
+                Result.failure(e)
+            } catch (e: Exception) {
+                Log.e(TAG, "Isi kategori mood gagal: ${e.message}")
+                Result.failure(Exception("Gagal memuat kategori"))
+            }
+        }
+
+    /**
+     * Mem-parsing respons daftar kategori menjadi Map<Judul, Params>.
+     * Parser tahan terhadap field yang hilang (tidak akan crash).
+     */
+    private fun parseMoodCategories(jsonStr: String): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        try {
+            val root = JSONObject(jsonStr)
+            val contents = root.optJSONObject("contents")
+                ?.optJSONObject("singleColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")
+                ?.optJSONObject(0)
+                ?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents")
+                ?: return result
+
+            for (i in 0 until contents.length()) {
+                val section = contents.optJSONObject(i) ?: continue
+                val grid = section.optJSONObject("gridRenderer") ?: continue
+                val items = grid.optJSONArray("items") ?: continue
+                for (j in 0 until items.length()) {
+                    val item = items.optJSONObject(j) ?: continue
+                    val nav = item.optJSONObject("musicNavigationButtonRenderer") ?: continue
+                    val title = nav.optJSONObject("buttonText")
+                        ?.optJSONArray("runs")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        ?.trim()
+                        .orEmpty()
+                    val params = nav.optJSONObject("clickCommand")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optString("params")
+                        ?.trim()
+                        .orEmpty()
+                    if (title.isNotBlank() && params.isNotBlank()) {
+                        result[title] = params
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal mem-parsing kategori mood: ${e.message}")
+        }
+        return result
+    }
+
+    /**
+     * Mem-parsing respons isi kategori menjadi daftar MoodCategorySection.
+     * Setiap item pada carousel harus bertipe MUSIC_PAGE_TYPE_PLAYLIST.
+     * Parser tahan terhadap field yang hilang (tidak akan crash).
+     */
+    private fun parseMoodCategoryContent(jsonStr: String): List<MoodCategorySection> {
+        val results = mutableListOf<MoodCategorySection>()
+        try {
+            val root = JSONObject(jsonStr)
+            val contents = root.optJSONObject("contents")
+                ?.optJSONObject("singleColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")
+                ?.optJSONObject(0)
+                ?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents")
+                ?: return results
+
+            for (i in 0 until contents.length()) {
+                val carousel = contents.optJSONObject(i)
+                    ?.optJSONObject("musicCarouselShelfRenderer") ?: continue
+                val sectionTitle = extractRunsText(
+                    carousel.optJSONObject("header")
+                        ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                        ?.optJSONObject("title")
+                )
+                if (sectionTitle.isBlank()) continue
+
+                val playlists = mutableListOf<OnlinePlaylistSearchResult>()
+                val items = carousel.optJSONArray("contents") ?: continue
+                for (j in 0 until items.length()) {
+                    val item = items.optJSONObject(j)
+                        ?.optJSONObject("musicTwoRowItemRenderer") ?: continue
+                    val title = extractRunsText(item.optJSONObject("title"))
+                    if (title.isBlank()) continue
+
+                    val nav = item.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                    val browseId = nav?.optString("browseId")?.trim().orEmpty()
+                    if (browseId.isBlank()) continue
+
+                    val pageType = nav
+                        ?.optJSONObject("browseEndpointContextSupportedConfigs")
+                        ?.optJSONObject("browseEndpointContextMusicConfig")
+                        ?.optString("pageType")
+                    if (pageType != "MUSIC_PAGE_TYPE_PLAYLIST") continue
+
+                    val thumbs = item.optJSONObject("thumbnailRenderer")
+                        ?.optJSONObject("musicThumbnailRenderer")
+                        ?.optJSONObject("thumbnail")
+                        ?.optJSONArray("thumbnails")
+                    var thumbUrl: String? = null
+                    if (thumbs != null && thumbs.length() > 0) {
+                        thumbUrl = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url")
+                    }
+
+                    playlists.add(
+                        OnlinePlaylistSearchResult(
+                            browseId = browseId,
+                            title = title,
+                            author = "YouTube Music",
+                            songCount = null,
+                            thumbnailUrl = upgradeThumbnailUrl(thumbUrl)
+                        )
+                    )
+                }
+                if (playlists.isNotEmpty()) {
+                    results.add(MoodCategorySection(title = sectionTitle, playlists = playlists))
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal mem-parsing isi kategori mood: ${e.message}")
+        }
+        return results
+    }
 
     /**
      * Mencari lagu dari YouTube Music di Dispatchers.IO.
@@ -61,14 +251,10 @@ object YouTubeMusicApi {
         }
 
         try {
-            // Percobaan 1: dengan parameter filter "Lagu"
             var songs = parseSongsFromResponse(executeSearchRequest(trimmedQuery, PARAMS_SONGS))
-
-            // Percobaan 2: jika respons kosong, coba ulang SEKALI tanpa parameter filter
             if (songs.isEmpty()) {
                 songs = parseSongsFromResponse(executeSearchRequest(trimmedQuery, null))
             }
-
             Result.success(songs)
         } catch (e: UnknownHostException) {
             Log.e(TAG, "Pencarian YouTube Music gagal: tidak ada internet (${e.message})")
@@ -246,7 +432,6 @@ object YouTubeMusicApi {
 
     /**
      * Mengambil saran pencarian otomatis dari endpoint InnerTube YouTube Music.
-     * Mengembalikan Result berisi daftar kata/frasa saran (String).
      */
     suspend fun getSearchSuggestions(kueri: String): Result<List<String>> = withContext(Dispatchers.IO) {
         val trimmedQuery = kueri.trim()
@@ -276,7 +461,6 @@ object YouTubeMusicApi {
 
     /**
      * Mengambil lirik lagu bawaan YouTube Music dari tab Lirik respon "next" lalu browse lyrics.
-     * Mengembalikan teks lirik polos tanpa waktu jika tersedia.
      */
     suspend fun fetchLyrics(videoId: String): Result<String?> = withContext(Dispatchers.IO) {
         val trimmedId = videoId.trim()
@@ -626,16 +810,13 @@ object YouTubeMusicApi {
         for (item in renderers) {
             if (results.size >= 25) break
 
-            // 1. Ambil videoId
             val videoId = item.optJSONObject("playlistItemData")?.optString("videoId")?.takeIf { it.isNotBlank() }
                 ?: findWatchEndpointVideoId(item)
 
-            // Item tanpa videoId dibuang (karena itu artis, album, atau playlist)
             if (videoId.isNullOrBlank() || !seenVideoIds.add(videoId)) {
                 continue
             }
 
-            // 2. Ambil judul dari kolom pertama
             val flexColumns = item.optJSONArray("flexColumns")
             val col0 = flexColumns?.optJSONObject(0)
             val text0 = col0?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")
@@ -643,7 +824,6 @@ object YouTubeMusicApi {
             val title = runs0?.optJSONObject(0)?.optString("text")?.trim().takeUnless { it.isNullOrBlank() }
                 ?: "Tanpa Judul"
 
-            // 3. Ambil informasi baris kedua (artis, album, durasi)
             val col1 = flexColumns?.optJSONObject(1)
             val text1 = col1?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")
             val runs1 = text1?.optJSONArray("runs")
@@ -710,7 +890,6 @@ object YouTubeMusicApi {
                 }
             }
 
-            // 4. Ambil URL gambar sampul
             val thumbnailObj = item.optJSONObject("thumbnail")
                 ?.optJSONObject("musicThumbnailRenderer")
                 ?.optJSONObject("thumbnail")
@@ -779,7 +958,6 @@ object YouTubeMusicApi {
 
         val results = mutableListOf<Song>()
         val seenVideoIds = mutableSetOf<String>()
-        // Jangan sertakan lagu sumber jika muncul di antrean awal
         seenVideoIds.add(sourceVideoId)
 
         for (item in renderers) {
@@ -792,7 +970,6 @@ object YouTubeMusicApi {
                 continue
             }
 
-            // Judul lagu
             val titleRuns = item.optJSONObject("title")?.optJSONArray("runs")
             val title = if (titleRuns != null && titleRuns.length() > 0) {
                 val sb = StringBuilder()
@@ -804,7 +981,6 @@ object YouTubeMusicApi {
                 item.optJSONObject("title")?.optString("simpleText")?.trim() ?: "Tanpa Judul"
             }
 
-            // Artis dan album
             val bylineObj = item.optJSONObject("longBylineText") ?: item.optJSONObject("shortBylineText")
             val bylineRuns = bylineObj?.optJSONArray("runs")
             var artistBrowseId: String? = null
@@ -859,14 +1035,12 @@ object YouTubeMusicApi {
                 }
             }
 
-            // Durasi lagu
             val lengthRuns = item.optJSONObject("lengthText")?.optJSONArray("runs")
             val lengthStr = lengthRuns?.optJSONObject(0)?.optString("text")
                 ?: item.optJSONObject("lengthText")?.optString("simpleText")
                 ?: ""
             val durationMs = if (lengthStr.isNotBlank()) parseDurationMs(lengthStr) else 0L
 
-            // Sampul
             val thumbnailObj = item.optJSONObject("thumbnail")
             val thumbnails = thumbnailObj?.optJSONArray("thumbnails")
             var imageUrl: String? = null
@@ -915,7 +1089,6 @@ object YouTubeMusicApi {
             it.isNotBlank() && !it.equals("Artis tidak diketahui", ignoreCase = true)
         }
 
-        // 1. Batasi lagu artis benih sekitar 35% jika lagu lain mencukupi
         val (seedSongs, otherSongs) = if (cleanSeedArtist != null) {
             songs.partition { it.artist.trim().equals(cleanSeedArtist, ignoreCase = true) }
         } else {
@@ -934,7 +1107,6 @@ object YouTubeMusicApi {
             songs
         }.toMutableList()
 
-        // 2. Susun ulang agar tidak ada lebih dari 2 lagu berurutan dari artis yang sama
         val result = mutableListOf<Song>()
         val recentArtists = precedingArtists.takeLast(2).map { it.trim().lowercase(Locale.ROOT) }.toMutableList()
 
@@ -1096,7 +1268,7 @@ object YouTubeMusicApi {
     /**
      * Membangun payload JSON untuk request browse YouTubei.
      */
-    private fun buildBrowseRequestBody(browseId: String): String {
+    private fun buildBrowseRequestBody(browseId: String, params: String? = null): String {
         val clientObj = JSONObject().apply {
             put("clientName", CLIENT_NAME)
             put("clientVersion", CLIENT_VERSION)
@@ -1109,6 +1281,9 @@ object YouTubeMusicApi {
         val rootObj = JSONObject().apply {
             put("context", contextObj)
             put("browseId", browseId)
+            if (!params.isNullOrBlank()) {
+                put("params", params)
+            }
         }
         return rootObj.toString()
     }
@@ -1376,7 +1551,7 @@ object YouTubeMusicApi {
             if (browseId == null) {
                 browseId = findBrowseEndpointWithPrefix(item, "VL")
                     ?: findBrowseEndpointWithPrefix(item, "PL")
-                    ?: findBrowseEndpointWithPrefix(item, "RDCLAK")
+                            ?: findBrowseEndpointWithPrefix(item, "RDCLAK")
             }
 
             if (browseId.isNullOrBlank() || title.isBlank() || !seenBrowseIds.add(browseId)) {
@@ -1507,7 +1682,6 @@ object YouTubeMusicApi {
             }
         }
 
-        // Cari lagu di musicShelfRenderer
         val renderers = mutableListOf<JSONObject>()
         findItemRenderers(rootJson, renderers)
         val songs = mutableListOf<Song>()
@@ -1529,7 +1703,6 @@ object YouTubeMusicApi {
                     ?.optJSONObject("text")
             ).ifBlank { "Lagu ${songs.size + 1}" }
 
-            // Durasi dari fixedColumns jika ada
             var durationMs = 0L
             val fixedCols = item.optJSONArray("fixedColumns")
             if (fixedCols != null && fixedCols.length() > 0) {
@@ -1718,7 +1891,6 @@ object YouTubeMusicApi {
                 }
             }
 
-            // Saring bukan musik: podcast atau mix video lebih dari 3 jam (3 * 3600 * 1000 = 10800000 ms)
             if (durationMs > 3 * 3600 * 1000L) {
                 continue
             }
@@ -1805,7 +1977,6 @@ object YouTubeMusicApi {
             }
         }
 
-        // Top songs dari musicShelfRenderer
         val renderers = mutableListOf<JSONObject>()
         findItemRenderers(rootJson, renderers)
         val topSongs = mutableListOf<Song>()
@@ -1886,7 +2057,6 @@ object YouTubeMusicApi {
             )
         }
 
-        // Cari carousels untuk Album dan Single
         val carousels = mutableListOf<JSONObject>()
         findAllObjectsNamed(rootJson, "musicCarouselShelfRenderer", carousels)
 
@@ -2071,7 +2241,6 @@ object YouTubeMusicApi {
             return SearchAllResult()
         }
 
-        // 1. Cari musicCardShelfRenderer (hasil teratas dari HEADER/kartu, BUKAN dari contents kartu)
         val cardRenderer = findFirstObjectNamed(rootJson, setOf("musicCardShelfRenderer"))
         var topResult: TopResult? = null
         if (cardRenderer != null) {
@@ -2088,15 +2257,13 @@ object YouTubeMusicApi {
         topResult?.let { tr ->
             when (tr.type) {
                 TopResultType.LAGU -> {
-                    // Jangan de-duplikasi lagu: Bagian Lagu tetap menampilkan hasil pencarian lagu,
-                    // termasuk lagu yang sama dengan Hasil teratas boleh muncul lagi.
+                    // biarkan
                 }
                 TopResultType.ARTIS -> if (tr.id.isNotBlank()) seenArtistBrowseIds.add(tr.id)
                 TopResultType.ALBUM -> if (tr.id.isNotBlank()) seenAlbumBrowseIds.add(tr.id)
             }
         }
 
-        // 2. Kumpulkan item dari seluruh respons, kecuali yang ada di dalam contents musicCardShelfRenderer
         val cardContentsArray = cardRenderer?.optJSONArray("contents")
         val cardRenderers = mutableSetOf<JSONObject>()
         if (cardContentsArray != null) {
@@ -2144,7 +2311,6 @@ object YouTubeMusicApi {
             }
         }
 
-        // 3. Fallback jika musicCardShelfRenderer tidak ada: pakai item pertama
         if (topResult == null) {
             if (songs.isNotEmpty()) {
                 val s = songs.first()
@@ -2186,8 +2352,6 @@ object YouTubeMusicApi {
             }
         }
 
-        // 4. Jika kueri yang dinormalkan sama persis dengan nama artis pertama di bagian "Artis",
-        // jadikan artis itu Hasil teratas walaupun kartu aslinya lagu. Lagu itu tetap di bagian "Lagu".
         val normalizedQuery = query.trim().lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")
         if (normalizedQuery.isNotEmpty() && artists.isNotEmpty()) {
             val firstArtist = artists.first()
@@ -2225,11 +2389,6 @@ object YouTubeMusicApi {
 
     /**
      * Mengurai kartu musicCardShelfRenderer menjadi TopResult.
-     * Tipe ditentukan berurutan sesuai aturan prioritas:
-     * 1. Teks run pertama subtitle (Lagu/Song -> LAGU, Artis/Artist -> ARTIS, Album -> ALBUM, Video -> LAGU, Playlist -> ALBUM)
-     * 2. Endpoint pada run JUDUL saja (watchEndpoint -> LAGU, browseEndpoint ARTIST -> ARTIS, ALBUM -> ALBUM)
-     * 3. Jika kartu punya watchEndpoint/videoId dan tidak ada tanda ARTIS di run judul -> LAGU
-     * Tidak menyimpulkan tipe dari endpoint pada run artis/album di subtitle.
      */
     private fun parseTopResultFromCard(card: JSONObject): TopResult? {
         val header = card.optJSONObject("header")?.optJSONObject("musicCardShelfHeaderBasicRenderer")
@@ -2266,7 +2425,6 @@ object YouTubeMusicApi {
         val videoId = cardWatchEndpoint?.optString("videoId")?.takeIf { it.isNotBlank() }
             ?: findWatchEndpointVideoId(card)
 
-        // Log sementara sesuai Tugas B.1
         val cardKeys = mutableListOf<String>()
         val keysIter = card.keys()
         while (keysIter.hasNext()) cardKeys.add(keysIter.next())
@@ -2280,7 +2438,6 @@ object YouTubeMusicApi {
         val hasWatchInCard = cardWatchEndpoint != null || !videoId.isNullOrBlank()
         Log.d(TAG, "kartu kunci=$cardKeys subtitleRuns=$subRunTexts watchJudul=$hasWatchInTitle watchKartu=$hasWatchInCard pageTypeJudul=$titlePageType")
 
-        // 2. Tentukan tipe kartu berurutan, berhenti di yang pertama cocok:
         val firstRunText = subtitleRuns?.optJSONObject(0)?.optString("text")?.trim() ?: ""
         val firstMarker = firstRunText.lowercase(Locale.ROOT)
 
@@ -2309,7 +2466,6 @@ object YouTubeMusicApi {
 
         val topType = matchedType ?: TopResultType.LAGU
 
-        // Ekstraksi segmen run dari subtitle yang dipisahkan oleh run berisi "•"
         val segments = mutableListOf<MutableList<JSONObject>>()
         var currentSeg = mutableListOf<JSONObject>()
         if (subtitleRuns != null) {
@@ -2330,7 +2486,6 @@ object YouTubeMusicApi {
             }
         }
 
-        // Segmen setelah penanda tipe
         val typeMarkers = setOf("lagu", "song", "video", "track", "artis", "artist", "album", "ep", "single", "playlist")
         val contentSegments = if (segments.isNotEmpty() && segments.first().joinToString("") { it.optString("text") }.trim().lowercase(Locale.ROOT) in typeMarkers) {
             segments.drop(1)
@@ -2338,7 +2493,6 @@ object YouTubeMusicApi {
             segments
         }
 
-        // Cari durasi jika ada (mendukung format titik "4.05" maupun titik dua "4:05")
         var rawDurationStr: String? = null
         val nonDurationSegments = mutableListOf<List<JSONObject>>()
         for (seg in contentSegments) {
@@ -2389,7 +2543,6 @@ object YouTubeMusicApi {
                     thumbnailUrl = finalThumbnailUrl
                 )
 
-                // Ekstraksi maksimal 4 lagu populer dari daftar contents kartu
                 val popularSongs = mutableListOf<Song>()
                 val cardContents = card.optJSONArray("contents")
                 if (cardContents != null) {
@@ -2400,7 +2553,6 @@ object YouTubeMusicApi {
                             ?.takeIf { it.isNotBlank() }
                             ?: findWatchEndpointVideoId(item)
                         if (!vId.isNullOrBlank()) {
-                            // Perbaikan: Kirim `title` sebagai defaultArtist agar tidak "Artis tidak diketahui"
                             val song = parseSongItem(item, vId, defaultArtist = title)
                             if (song != null) {
                                 popularSongs.add(song)
@@ -2459,7 +2611,6 @@ object YouTubeMusicApi {
 
             TopResultType.LAGU -> {
                 val effectiveVideoId = videoId ?: ""
-                // Kumpulkan nama artis dari segmen non-durasi (bisa beberapa artis digabung koma)
                 val artistNames = mutableListOf<String>()
                 var albumName = ""
                 for (seg in nonDurationSegments) {
@@ -2476,7 +2627,6 @@ object YouTubeMusicApi {
                         }
                     } else {
                         val segText = seg.joinToString("") { it.optString("text") }.trim()
-                        // Jika bukan view count (e.g. "1 M x ditonton")
                         if (!segText.contains(
                                 "ditonton",
                                 ignoreCase = true
@@ -2553,7 +2703,6 @@ object YouTubeMusicApi {
         return browseId to pageType
     }
 
-    // PERBAIKAN UTAMA: Menambahkan parameter defaultArtist
     private fun parseSongItem(item: JSONObject, videoId: String, defaultArtist: String? = null): Song? {
         val flexColumns = item.optJSONArray("flexColumns")
         val col0 = flexColumns?.optJSONObject(0)
@@ -2612,7 +2761,6 @@ object YouTubeMusicApi {
             }
         }
 
-        // Gunakan defaultArtist jika infoSegments kosong
         val (artist, album) = when (infoSegments.size) {
             0 -> (defaultArtist ?: "Artis tidak diketahui") to ""
             1 -> infoSegments[0] to ""
@@ -2735,3 +2883,13 @@ object YouTubeMusicApi {
         )
     }
 }
+
+/**
+ * Satu bagian carousel di halaman kategori "Jenis musik & suasana" YouTube Music.
+ * Setiap bagian berisi judul (dari musicCarouselShelfBasicHeaderRenderer) dan
+ * daftar playlist resmi.
+ */
+data class MoodCategorySection(
+    val title: String,
+    val playlists: List<OnlinePlaylistSearchResult>
+)

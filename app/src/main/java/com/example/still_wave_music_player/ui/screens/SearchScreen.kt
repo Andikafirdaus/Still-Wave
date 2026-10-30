@@ -43,6 +43,9 @@ import androidx.compose.material.icons.rounded.SentimentVerySatisfied
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.AlertDialog
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
+import com.example.still_wave_music_player.data.local.MoodCoverCache
 import com.example.still_wave_music_player.data.model.MoodData
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -65,6 +68,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,6 +98,7 @@ import com.example.still_wave_music_player.viewmodels.OnlineSearchUiState
 import com.example.still_wave_music_player.viewmodels.OnlineSearchViewModel
 
 data class MoodTile(
+    val id: String,
     val title: String,
     val solidColor: Color,
     val icon: ImageVector,
@@ -103,6 +108,7 @@ data class MoodTile(
 val MoodTiles = MoodData.moods.map { mood ->
     val sampleKeyword = mood.sections.firstOrNull()?.searchKeyword ?: mood.title
     MoodTile(
+        id = mood.id,
         title = mood.title,
         solidColor = mood.solidColor,
         icon = mood.icon,
@@ -122,6 +128,7 @@ fun SearchScreen(
     onlineSearchViewModel: OnlineSearchViewModel = viewModel()
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -130,6 +137,9 @@ fun SearchScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showClearAllConfirm by remember { mutableStateOf(false) }
 
+    // Peta sampul kartu suasana: mood.id -> url sampul resmi.
+    var moodCovers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
     val focusRequester = remember { FocusRequester() }
 
     val searchHistory by onlineSearchViewModel.searchHistory.collectAsStateWithLifecycle()
@@ -137,6 +147,12 @@ fun SearchScreen(
     val isSuggestionsLoading by onlineSearchViewModel.isSuggestionsLoading.collectAsStateWithLifecycle()
     val onlineState by onlineSearchViewModel.uiState.collectAsStateWithLifecycle()
     val selectedCategory by onlineSearchViewModel.selectedCategory.collectAsStateWithLifecycle()
+
+    // Muat semua sampul kartu suasana paralel (memori + SharedPreferences).
+    LaunchedEffect(Unit) {
+        val covers = MoodCoverCache.loadAll(context, MoodData.moods)
+        moodCovers = covers
+    }
 
     // Menangani tombol kembali sistem Android
     BackHandler(enabled = isSearchActive) {
@@ -395,6 +411,7 @@ fun SearchScreen(
                             Box(modifier = Modifier.weight(1f)) {
                                 MoodCard(
                                     tile = tile,
+                                    coverUrl = moodCovers[tile.id],
                                     onClick = {
                                         onMoodSelected(tile.title)
                                     }
@@ -917,16 +934,10 @@ fun SearchScreen(
 @Composable
 private fun MoodCard(
     tile: MoodTile,
+    coverUrl: String?,
     onClick: () -> Unit
 ) {
-    var coverUrl by remember(tile.title) { mutableStateOf<String?>(null) }
-    var hasError by remember(tile.title) { mutableStateOf(false) }
-
-    LaunchedEffect(tile.sampleQuery) {
-        val res = YouTubeMusicApi.searchPlaylists(tile.sampleQuery)
-        val firstWithThumb = res.getOrNull()?.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }
-        coverUrl = firstWithThumb?.thumbnailUrl
-    }
+    var hasError by remember(tile.title, coverUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier

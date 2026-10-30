@@ -60,7 +60,8 @@ import com.example.still_wave_music_player.ui.screens.AlbumScreen
 import com.example.still_wave_music_player.ui.screens.ArtistScreen
 import com.example.still_wave_music_player.ui.screens.HomeScreen
 import com.example.still_wave_music_player.ui.screens.LibraryScreen
-import com.example.still_wave_music_player.ui.screens.MoodScreen // <-- IMPORT BARU
+import com.example.still_wave_music_player.ui.screens.MoodScreen
+import com.example.still_wave_music_player.ui.screens.OnlinePlaylistScreen
 import com.example.still_wave_music_player.ui.screens.PlayerScreen
 import com.example.still_wave_music_player.ui.screens.PlaylistScreen
 import com.example.still_wave_music_player.ui.screens.SearchScreen
@@ -242,10 +243,28 @@ fun AppRoot(
                 MoodScreen(
                     moodName = moodName,
                     onBack = { navController.popBackStack() },
-                    onPlaySong = handlePlaySong,
-                    onOpenAddToPlaylist = {
+                    onNavigateToPlaylist = { browseId ->
+                        navController.navigate(Screen.OnlinePlaylist.createRoute(browseId))
+                    }
+                )
+            }
+
+            // ── HALAMAN BARU: OnlinePlaylistScreen ──
+            composable(Screen.OnlinePlaylist.route) { backStackEntry ->
+                val browseId = backStackEntry.arguments?.getString("browseId") ?: return@composable
+                OnlinePlaylistScreen(
+                    browseId = browseId,
+                    onBack = { navController.popBackStack() },
+                    onPlaySongs = { songs, index ->
+                        if (songs.isNotEmpty()) {
+                            requestNotificationPermissionIfNeeded()
+                            val targetSong = songs[index.coerceIn(0, songs.lastIndex)]
+                            playerViewModel.putar(targetSong, songs, QueueSource.LIST)
+                        }
+                    },
+                    onOpenAddToPlaylist = { song ->
                         isFromPlayerOptions = false
-                        songForOptions = it
+                        songForOptions = song
                     }
                 )
             }

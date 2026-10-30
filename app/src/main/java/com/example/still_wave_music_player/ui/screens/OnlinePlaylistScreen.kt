@@ -150,9 +150,9 @@ fun OnlinePlaylistScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             ThumbnailArt(
-                                url = details.thumbnailUrl,
-                                size = 180.dp,
-                                shape = RoundedCornerShape(12.dp)
+                                thumbnailUrl = details.thumbnailUrl,
+                                contentDescription = details.title,
+                                modifier = Modifier.size(180.dp).clip(RoundedCornerShape(12.dp))
                             )
 
                             Spacer(modifier = Modifier.height(16.dp))
@@ -293,8 +293,9 @@ fun OnlinePlaylistScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
 
                                 ThumbnailArt(
-                                    url = song.thumbnailUrl,
-                                    size = 48.dp,
+                                    thumbnailUrl = song.thumbnailUrl,
+                                    contentDescription = "Sampul ${song.title}",
+                                    modifier = Modifier.size(48.dp),
                                     shape = RoundedCornerShape(8.dp)
                                 )
 

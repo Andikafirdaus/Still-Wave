@@ -7,12 +7,11 @@ import com.example.still_wave_music_player.data.local.AppDatabase
 import com.example.still_wave_music_player.data.model.MoodConfig
 import com.example.still_wave_music_player.data.model.MoodData
 import com.example.still_wave_music_player.data.model.OnlinePlaylistSearchResult
+import com.example.still_wave_music_player.data.remote.MoodCategorySection
 import com.example.still_wave_music_player.data.remote.YouTubeMusicApi
 import com.example.still_wave_music_player.data.repository.FavoritesRepository
 import com.example.still_wave_music_player.data.repository.HistoryRepository
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,8 +45,12 @@ class MoodViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MoodUiState?> = _uiState.asStateFlow()
 
     companion object {
-        // Cache hasil per mood dan per section agar saat berpindah layar terasa instan
         private val memoryCache = ConcurrentHashMap<String, MoodUiState>()
+
+        // Matikan bagian "Untukmu" untuk sementara. Set true untuk mengaktifkan kembali.
+        private const val SHOW_FOR_YOU = false
+        private const val MAX_PLAYLISTS_PER_SECTION = 12
+        private const val COMMUNITY_SECTION_TITLE = "Dari komunitas"
     }
 
     fun loadMood(moodTitle: String, forceRefresh: Boolean = false) {
@@ -58,90 +61,203 @@ class MoodViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Tampilkan state awal memuat
-        val initialSections = moodConfig.sections.map {
-            MoodSectionUiState(title = it.title, isLoading = true)
-        }
         _uiState.value = MoodUiState(
             mood = moodConfig,
-            sections = initialSections,
+            sections = emptyList(),
             isLoading = true
         )
 
         viewModelScope.launch(Dispatchers.IO) {
-            // 1. Ambil top 3 artis dari riwayat putar dan favorit untuk bagian personal "Untukmu"
-            val forYouKeywords = getForYouKeywords(moodConfig.title)
+            var officialErrored = false
+            var communityErrored = false
 
-            // 2. Muat paralel bagian personal "Untukmu" dan bagian standar
-            val forYouDeferred = forYouKeywords?.let { kw ->
-                async {
-                    val res = YouTubeMusicApi.searchPlaylists(kw)
-                    res.fold(
-                        onSuccess = { list ->
-                            val filtered = list.distinctBy { it.browseId }
+            // 1) Ambil daftar kategori resmi.
+            val categoriesResult = YouTubeMusicApi.browseMoodCategories()
+            val matchedParams: String? = if (categoriesResult.isSuccess) {
+                findMatchingParams(
+                    categoriesResult.getOrNull().orEmpty(),
+                    moodConfig.categoryTitles
+                )
+            } else null
+
+            // 2) Tentukan params efektif (cocok dari daftar atau fallback cadangan).
+            val params: String? = matchedParams ?: moodConfig.fallbackParams
+
+            // 3) Fetch isi kategori resmi.
+            var officialSections: List<MoodSectionUiState> = emptyList()
+            if (params != null) {
+                val contentResult = YouTubeMusicApi.browseMoodCategory(params)
+                if (contentResult.isSuccess) {
+                    officialSections = processOfficialSections(
+                        contentResult.getOrNull().orEmpty(),
+                        moodConfig
+                    )
+                } else {
+                    officialErrored = true
+                }
+            } else {
+                // Tidak ada params (tidak cocok, tidak ada fallback).
+                if (categoriesResult.isFailure) {
+                    officialErrored = true
+                }
+            }
+
+            // 4) Jika jalur resmi tidak menghasilkan satu bagian pun, gunakan cadangan komunitas.
+            var finalSections: List<MoodSectionUiState> = officialSections
+            if (finalSections.isEmpty()) {
+                val communityResult = YouTubeMusicApi.searchPlaylists(moodConfig.title)
+                if (communityResult.isSuccess) {
+                    val raw = communityResult.getOrNull().orEmpty()
+                    val filtered = raw
+                        .filterNot { isForeignRegion(it.title) }
+                        .distinctBy { it.browseId }
+                        .take(MAX_PLAYLISTS_PER_SECTION)
+                    if (filtered.isNotEmpty()) {
+                        finalSections = listOf(
                             MoodSectionUiState(
-                                title = "Untukmu",
+                                title = COMMUNITY_SECTION_TITLE,
                                 playlists = filtered,
                                 isLoading = false,
                                 isError = false
                             )
-                        },
-                        onFailure = {
-                            MoodSectionUiState(
-                                title = "Untukmu",
-                                playlists = emptyList(),
-                                isLoading = false,
-                                isError = true
-                            )
-                        }
-                    )
+                        )
+                    }
+                } else {
+                    communityErrored = true
                 }
             }
 
-            val standardDeferreds = moodConfig.sections.map { sectionCfg ->
-                async {
-                    val res = YouTubeMusicApi.searchPlaylists(sectionCfg.searchKeyword)
-                    res.fold(
-                        onSuccess = { list ->
-                            val filtered = list.distinctBy { it.browseId }
-                            MoodSectionUiState(
-                                title = sectionCfg.title,
-                                playlists = filtered,
-                                isLoading = false,
-                                isError = false
-                            )
-                        },
-                        onFailure = {
-                            MoodSectionUiState(
-                                title = sectionCfg.title,
-                                playlists = emptyList(),
-                                isLoading = false,
-                                isError = true
-                            )
-                        }
-                    )
-                }
-            }
+            // 5) Bagian "Untukmu" untuk sementara dimatikan lewat flag.
+            val forYouSection: MoodSectionUiState? = if (SHOW_FOR_YOU) {
+                buildForYouSection(moodConfig)
+            } else null
 
-            val forYouResult = forYouDeferred?.await()
-            val standardResults = standardDeferreds.awaitAll()
-
-            val allEmptyOrFailed = (forYouResult == null || forYouResult.playlists.isEmpty()) &&
-                    standardResults.all { it.playlists.isEmpty() }
-            val hasErrors = (forYouResult?.isError == true) || standardResults.any { it.isError }
+            val isError = finalSections.isEmpty() && officialErrored && communityErrored
 
             val finalState = MoodUiState(
                 mood = moodConfig,
-                forYouSection = if (forYouResult != null && forYouResult.playlists.isNotEmpty()) forYouResult else null,
-                sections = standardResults,
+                forYouSection = forYouSection,
+                sections = finalSections,
                 isLoading = false,
-                isError = allEmptyOrFailed && hasErrors
+                isError = isError
             )
 
             _uiState.value = finalState
-            if (!finalState.isError && (finalState.sections.any { it.playlists.isNotEmpty() } || finalState.forYouSection != null)) {
+            if (!finalState.isError &&
+                (finalState.sections.isNotEmpty() || finalState.forYouSection != null)
+            ) {
                 memoryCache[moodConfig.title] = finalState
             }
+        }
+    }
+
+    /**
+     * Mencocokkan judul kategori resmi dengan target dari MoodData.
+     * Normalisasi: trim, lowercase, buang "!" di akhir.
+     */
+    private fun findMatchingParams(
+        categories: Map<String, String>,
+        targets: List<String>
+    ): String? {
+        if (targets.isEmpty() || categories.isEmpty()) return null
+
+        fun normalize(s: String): String =
+            s.trim().lowercase(Locale.ROOT).trimEnd('!').trim()
+
+        for (target in targets) {
+            val normTarget = normalize(target)
+            if (normTarget.isEmpty()) continue
+
+            for ((title, params) in categories) {
+                if (normalize(title) == normTarget) return params
+            }
+            for ((title, params) in categories) {
+                val n = normalize(title)
+                if (n.contains(normTarget) || normTarget.contains(n)) return params
+            }
+        }
+        return null
+    }
+
+    /**
+     * Memproses hasil kategori resmi menjadi MoodSectionUiState:
+     * - buang bagian yang kosong
+     * - buang playlist dengan judul regional asing
+     * - buang duplikat browseId antarbagian
+     * - batasi 12 playlist per bagian
+     * - terapkan prioritas urutan bagian jika ada (mis. Galau)
+     */
+    private fun processOfficialSections(
+        raw: List<MoodCategorySection>,
+        moodConfig: MoodConfig
+    ): List<MoodSectionUiState> {
+        val seenBrowseIds = mutableSetOf<String>()
+        val result = mutableListOf<MoodSectionUiState>()
+
+        for (section in raw) {
+            if (isForeignRegion(section.title)) continue
+
+            val filteredPlaylists = mutableListOf<OnlinePlaylistSearchResult>()
+            for (p in section.playlists) {
+                if (isForeignRegion(p.title)) continue
+                if (!seenBrowseIds.add(p.browseId)) continue
+                filteredPlaylists.add(p)
+                if (filteredPlaylists.size >= MAX_PLAYLISTS_PER_SECTION) break
+            }
+
+            if (filteredPlaylists.isNotEmpty()) {
+                result.add(
+                    MoodSectionUiState(
+                        title = section.title,
+                        playlists = filteredPlaylists,
+                        isLoading = false,
+                        isError = false
+                    )
+                )
+            }
+        }
+
+        if (moodConfig.sectionPriority.isNotEmpty()) {
+            val priority = moodConfig.sectionPriority
+            result.sortBy { sec ->
+                val lower = sec.title.lowercase(Locale.ROOT)
+                val idx = priority.indexOfFirst { lower.contains(it) }
+                if (idx >= 0) idx else Int.MAX_VALUE
+            }
+        }
+
+        return result
+    }
+
+    private fun isForeignRegion(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase(Locale.ROOT)
+        return MoodData.foreignRegionKeywords.any { lower.contains(it) }
+    }
+
+    /**
+     * Bagian "Untukmu" lama; dipertahankan untuk diaktifkan kembali nanti lewat SHOW_FOR_YOU.
+     */
+    private suspend fun buildForYouSection(moodConfig: MoodConfig): MoodSectionUiState? {
+        val keywords = getForYouKeywords(moodConfig.title) ?: return null
+        return try {
+            val res = YouTubeMusicApi.searchPlaylists(keywords)
+            res.fold(
+                onSuccess = { list ->
+                    val filtered = list
+                        .filterNot { isForeignRegion(it.title) }
+                        .distinctBy { it.browseId }
+                    if (filtered.isEmpty()) null else MoodSectionUiState(
+                        title = "Untukmu",
+                        playlists = filtered,
+                        isLoading = false,
+                        isError = false
+                    )
+                },
+                onFailure = { null }
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
