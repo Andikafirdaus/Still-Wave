@@ -3,36 +3,53 @@ package com.example.still_wave_music_player.data.repository
 import android.content.Context
 import android.util.Log
 import android.util.LruCache
-import com.example.still_wave_music_player.data.local.AppDatabase
-import com.example.still_wave_music_player.data.local.LyricsCache
-import com.example.still_wave_music_player.data.local.getSongKey
 import com.example.still_wave_music_player.data.model.LyricsUiState
 import com.example.still_wave_music_player.data.model.Song
+import com.example.still_wave_music_player.data.remote.BetterLyricsApi
+import com.example.still_wave_music_player.data.remote.KuGouApi
+import com.example.still_wave_music_player.data.remote.LrcRedApi
 import com.example.still_wave_music_player.data.remote.LrclibApi
 import com.example.still_wave_music_player.data.remote.LyricsOvhApi
-import com.example.still_wave_music_player.data.remote.YouTubeMusicApi
+import com.example.still_wave_music_player.data.remote.NeteaseApi
+import com.example.still_wave_music_player.data.model.LyricLine
 import com.example.still_wave_music_player.utils.LrcParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Repository pengelola lirik lagu dengan rantai cadangan (fallback chain):
- * 1. LRCLIB (alur bertahap: get tanpa album -> search track & artist -> search query)
- * 2. Lirik polos LRCLIB jika tidak ada versi sinkron
- * 3. YouTube Music (tab lirik browse respon "next") hanya jika LRCLIB tidak memiliki hasil
- * 4. lyrics.ovh (sumber cadangan teks polos pilihan terakhir)
+ * Repository pengelola lirik lagu.
  *
- * Dilengkapi cache memori (LruCache) dan cache persisten Room:
- * - Lirik "none" (tidak ditemukan) kedaluwarsa setelah 24 jam.
- * - Lirik "plain" (polos) kedaluwarsa setelah 24 jam agar dapat dicek ulang versi sinkronnya.
+ * Urutan sumber: LRCLIB, lalu NetEase (cadangan tersinkron), lalu lyrics.ovh (cadangan terakhir,
+ * hanya lirik biasa) bila belum ada lirik sama sekali.
+ *
+ * Aturan cache (inti perbaikan):
+ * - Tersinkron dan instrumental disimpan tanpa batas waktu.
+ * - Lirik biasa (tidak tersinkron) kedaluwarsa agar nanti dicoba lagi mencari versi tersinkron.
+ * - "Tidak ditemukan" kedaluwarsa agar dicoba lagi.
+ * - Error jaringan/server TIDAK PERNAH disimpan sebagai "tidak ada lirik"
+ *   (hanya jeda singkat di memori agar server tidak dibanjiri permintaan).
  */
 class LyricsRepository(private val context: Context) {
 
     companion object {
-        private const val TAG = "Lirik"
+        private const val TAG = "MusikPlayer"
         private const val MEMORY_CACHE_SIZE = 100
-        private const val NOT_FOUND_CACHE_EXPIRE_MS = 24 * 60 * 60 * 1000L // 24 jam
-        private const val PLAIN_LYRICS_CACHE_EXPIRE_MS = 24 * 60 * 60 * 1000L // 24 jam
+
+        private const val PLAIN_TTL_MS = 12L * 60 * 60 * 1000        // 12 jam
+        private const val PLAIN_RETRY_TTL_MS = 30L * 60 * 1000       // 30 menit bila ada sumber yang gagal
+        private const val NOT_FOUND_TTL_MS = 6L * 60 * 60 * 1000     // 6 jam
+        private const val ERROR_COOLDOWN_MS = 60L * 1000             // 1 menit
+
+        const val SOURCE_LRCLIB = "LRCLIB"
+        const val SOURCE_NETEASE = "NetEase"
+        const val SOURCE_OVH = "lyrics.ovh"
 
         @Volatile
         private var instance: LyricsRepository? = null
@@ -44,217 +61,249 @@ class LyricsRepository(private val context: Context) {
         }
     }
 
-    private val db = AppDatabase.getDatabase(context)
-    private val memoryCache = LruCache<String, LyricsUiState>(MEMORY_CACHE_SIZE)
+    /** Hasil baca cache berkas beserta status kedaluwarsanya. */
+    private data class CachedLyrics(val state: LyricsUiState, val expired: Boolean)
 
-    /**
-     * Membersihkan cache memori dan database Room untuk lirik lagu.
-     */
-    suspend fun clearCache() = withContext(Dispatchers.IO) {
-        memoryCache.evictAll()
-        try {
-            val count = db.lyricsCacheDao().deleteAll()
-            Log.d(TAG, "Cache lirik berhasil dibersihkan ($count baris dihapus dari Room)")
-        } catch (e: Exception) {
-            Log.w(TAG, "Gagal membersihkan cache lirik Room: ${e.message}")
+    // Hanya Synced dan Instrumental yang disimpan di memori (tidak pernah kedaluwarsa)
+    private val memoryCache = LruCache<String, LyricsUiState>(MEMORY_CACHE_SIZE)
+    private val errorUntil = ConcurrentHashMap<String, Long>()
+    private val lyricsDir: File by lazy {
+        File(context.cacheDir, "lyrics").apply {
+            if (!exists()) mkdirs()
         }
     }
 
     /**
-     * Mengambil lirik lagu dengan mencoba seluruh rantai sumber secara berurutan.
-     * Berhenti di sumber pertama yang berhasil.
+     * Mengambil lirik untuk lagu yang diberikan.
      */
     suspend fun getLyrics(song: Song): LyricsUiState = withContext(Dispatchers.IO) {
-        val key = song.getSongKey()
+        val key = getCacheKey(song)
+        val now = System.currentTimeMillis()
 
-        // 1. Cek cache memori
-        memoryCache.get(key)?.let {
-            Log.d(TAG, "Lirik dimuat dari cache memori: ${song.title}")
-            return@withContext it
-        }
+        // 1. Cache memori (hanya hasil permanen)
+        memoryCache.get(key)?.let { return@withContext it }
 
-        var stalePlainLyrics: String? = null
-
-        // 2. Cek cache Room
-        val roomCache = try {
-            db.lyricsCacheDao().getByKey(key)
-        } catch (e: Exception) {
-            Log.w(TAG, "Gagal membaca cache Room: ${e.message}")
-            null
-        }
-
-        if (roomCache != null) {
-            val now = System.currentTimeMillis()
-            val state = when (roomCache.type) {
-                "none" -> {
-                    if (now - roomCache.cachedAt > NOT_FOUND_CACHE_EXPIRE_MS) {
-                        Log.d(TAG, "Cache Room (none) kedaluwarsa (> 24 jam), mencari kembali: ${song.title}")
-                        null
-                    } else {
-                        Log.d(TAG, "Lirik dari cache Room (tidak ditemukan sebelumnya): ${song.title}")
-                        LyricsUiState.NotFound
-                    }
-                }
-                "instrumental" -> {
-                    Log.d(TAG, "Lirik dari cache Room (instrumental): ${song.title}")
-                    LyricsUiState.Instrumental
-                }
-                "synced" -> {
-                    val lines = LrcParser.parse(roomCache.syncedLyrics.orEmpty())
-                    if (lines.isNotEmpty()) {
-                        Log.d(TAG, "Lirik dari cache Room (${roomCache.source ?: "synced"}): ${song.title}")
-                        LyricsUiState.Synced(lines)
-                    } else {
-                        val plain = roomCache.plainLyrics?.takeIf { it.isNotBlank() }
-                        if (plain != null) {
-                            Log.d(TAG, "Lirik dari cache Room (${roomCache.source ?: "plain"}): ${song.title}")
-                            LyricsUiState.Plain(plain)
-                        } else null
-                    }
-                }
-                "plain" -> {
-                    val plain = roomCache.plainLyrics?.takeIf { it.isNotBlank() }
-                    if (now - roomCache.cachedAt > PLAIN_LYRICS_CACHE_EXPIRE_MS) {
-                        Log.d(TAG, "Cache lirik polos kedaluwarsa (> 24 jam), mencoba mencari versi sinkron kembali: ${song.title}")
-                        stalePlainLyrics = plain
-                        null // Picu pencarian ulang jaringan
-                    } else if (plain != null) {
-                        Log.d(TAG, "Lirik dari cache Room (${roomCache.source ?: "plain"}): ${song.title}")
-                        LyricsUiState.Plain(plain)
-                    } else null
-                }
-                else -> null
+        // 2. Cache berkas
+        val cached = readFromDisk(key)
+        if (cached != null && !cached.expired) {
+            if (cached.state is LyricsUiState.Synced || cached.state is LyricsUiState.Instrumental) {
+                memoryCache.put(key, cached.state)
             }
+            return@withContext cached.state
+        }
+        // Cache kedaluwarsa: lirik biasa lama dipertahankan sebagai cadangan bila pengambilan ulang gagal
+        val stalePlain = (cached?.state as? LyricsUiState.Plain)
 
-            if (state != null) {
-                memoryCache.put(key, state)
-                return@withContext state
-            }
+        // 3. Jeda singkat setelah error agar tidak spam server
+        val cooldown = errorUntil[key]
+        if (cooldown != null && now < cooldown) {
+            return@withContext stalePlain ?: LyricsUiState.Error("Server lirik sedang bermasalah. Coba lagi sebentar.")
         }
 
-        // ── SUMBER 1: LRCLIB (Alur terpadu: api/get -> api/search track+artist -> api/search q) ──
-        try {
-            val lrclibResponse = LrclibApi.fetchLyricsOrdered(
-                title = song.title,
-                artist = song.artist,
-                durationMs = song.durationMs
-            ).getOrNull()
-
-            if (lrclibResponse != null) {
-                val state = parseLrclibResponse(lrclibResponse)
-                if (state != null) {
-                    val isSynced = state is LyricsUiState.Synced
-                    val sourceLabel = if (isSynced) "lrclib_synced" else "lrclib_plain"
-                    Log.d(TAG, "Lirik ditemukan dari LRCLIB ($sourceLabel): ${song.title}")
-                    saveLyricsCache(key, state, lrclibResponse.plainLyrics, lrclibResponse.syncedLyrics, sourceLabel)
-                    memoryCache.put(key, state)
-                    return@withContext state
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Sumber 1 (LRCLIB) gagal: ${e.message}")
+        // 4. Sumber tersinkron dicari paralel; sumber yang lebih dipercaya dipilih berurutan.
+        val newSources = coroutineScope {
+            listOf(
+                async { withTimeoutOrNull(7_000L) { BetterLyricsApi.fetch(song.title, song.artist, song.album, song.durationMs).getOrNull() } },
+                async { withTimeoutOrNull(7_000L) { LrcRedApi.fetch(song.title, song.artist, song.durationMs).getOrNull() } },
+                async { withTimeoutOrNull(7_000L) { LrclibApi.fetchLyrics(song.title, song.artist, song.album, song.durationMs).getOrNull()?.let { parseLrcWithBackground(it.syncedLyrics) } } },
+                async { withTimeoutOrNull(7_000L) { NeteaseApi.fetchLyrics(song.title, song.artist, song.durationMs).getOrNull()?.let { parseLrcWithBackground(it.syncedLyrics) } } },
+                async { withTimeoutOrNull(7_000L) { KuGouApi.fetch(song.title, song.artist, song.durationMs).getOrNull() } }
+            ).awaitAll()
         }
-
-        // ── SUMBER 2: Lirik bawaan YouTube Music (hanya jika LRCLIB tidak punya hasil) ──
-        val videoId = song.videoId?.takeIf { it.isNotBlank() }
-            ?: if (song.id.startsWith("yt_")) song.id.removePrefix("yt_") else null
-
-        if (!videoId.isNullOrBlank()) {
-            try {
-                Log.d(TAG, "Mencoba sumber cadangan YouTube Music untuk videoId=$videoId: ${song.title}")
-                val ytmLyrics = YouTubeMusicApi.fetchLyrics(videoId).getOrNull()
-                if (!ytmLyrics.isNullOrBlank()) {
-                    Log.d(TAG, "Lirik ditemukan dari YouTube Music: ${song.title}")
-                    val state = LyricsUiState.Plain(ytmLyrics)
-                    saveLyricsCache(key, state, ytmLyrics, null, "youtube_music")
-                    memoryCache.put(key, state)
-                    return@withContext state
-                } else {
-                    Log.d(TAG, "YouTube Music tidak memiliki lirik untuk ${song.title}")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Sumber 2 (YouTube Music) gagal: ${e.message}")
-            }
+        val acceptedNew = newSources.firstNotNullOfOrNull { lines ->
+            @Suppress("UNCHECKED_CAST")
+            lines?.takeIf { it.isAcceptableFor(song.durationMs) }
         }
-
-        // ── SUMBER 3: lyrics.ovh (Pilihan terakhir teks polos) ───────────────────
-        try {
-            val primaryArtist = LrclibApi.cleanArtist(song.artist)
-            val normalizedTitle = LrclibApi.cleanTitle(song.title)
-            Log.d(TAG, "Mencoba sumber cadangan lyrics.ovh: artist='$primaryArtist', title='$normalizedTitle'")
-            val ovhLyrics = LyricsOvhApi.fetchLyrics(primaryArtist, normalizedTitle).getOrNull()
-
-            if (!ovhLyrics.isNullOrBlank()) {
-                Log.d(TAG, "Lirik ditemukan dari lyrics.ovh: ${song.title}")
-                val state = LyricsUiState.Plain(ovhLyrics)
-                saveLyricsCache(key, state, ovhLyrics, null, "lyrics_ovh")
-                memoryCache.put(key, state)
-                return@withContext state
-            } else {
-                Log.d(TAG, "lyrics.ovh tidak menemukan lirik untuk '${song.title}' oleh '$primaryArtist'")
+        if (acceptedNew != null) {
+            val source = when (newSources.indexOfFirst { it === acceptedNew }) {
+                0 -> "BetterLyrics"; 1 -> "lrc.red"; 2 -> SOURCE_LRCLIB; 3 -> SOURCE_NETEASE; else -> "KuGou"
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Sumber 3 (lyrics.ovh) gagal: ${e.message}")
-        }
-
-        // ── Jika semua sumber jaringan gagal tapi ada lirik polos lama di cache Room ──
-        if (stalePlainLyrics != null) {
-            Log.d(TAG, "Semua sumber jaringan gagal mencari lirik sinkron baru, mempertahankan lirik polos lama: ${song.title}")
-            val state = LyricsUiState.Plain(stalePlainLyrics)
+            val state = LyricsUiState.Synced(acceptedNew, source)
+            // Cache tetap memakai LRC; background vocal sudah direkonstruksi saat dibaca.
+            val lrc = acceptedNew.joinToString("\n") { "[${it.timeMs / 60000}:${(it.timeMs % 60000) / 1000}.${(it.timeMs % 1000).toString().padStart(3, '0')}]${it.text}${it.background.orEmpty()}" }
+            saveToDisk(key, "synced", null, lrc, source, 0L)
             memoryCache.put(key, state)
+            errorUntil.remove(key)
             return@withContext state
         }
 
-        // ── Semua sumber gagal: simpan status none di cache Room ───────────────
-        Log.d(TAG, "Lirik tidak ditemukan di semua sumber: ${song.title}")
-        val notFoundState = LyricsUiState.NotFound
-        saveLyricsCache(key, notFoundState, null, null, "none")
-        memoryCache.put(key, notFoundState)
-        notFoundState
+        // 5. LRCLIB fallback untuk mempertahankan perilaku lama.
+        val lrclib = LrclibApi.fetchLyrics(
+            title = song.title,
+            artist = song.artist,
+            album = song.album,
+            durationMs = song.durationMs
+        )
+        val lrclibResponse = lrclib.getOrNull()
+        val lrclibFailed = lrclib.isFailure
+
+        if (lrclibResponse?.instrumental == true) {
+            saveToDisk(key, "instrumental", null, null, SOURCE_LRCLIB, 0L)
+            memoryCache.put(key, LyricsUiState.Instrumental)
+            errorUntil.remove(key)
+            return@withContext LyricsUiState.Instrumental
+        }
+
+        val lrclibLines = parseLrcWithBackground(lrclibResponse?.syncedLyrics)
+        if (lrclibLines.isNotEmpty()) {
+            val state = LyricsUiState.Synced(lrclibLines, SOURCE_LRCLIB)
+            saveToDisk(key, "synced", lrclibResponse?.plainLyrics, lrclibResponse?.syncedLyrics, SOURCE_LRCLIB, 0L)
+            memoryCache.put(key, state)
+            errorUntil.remove(key)
+            return@withContext state
+        }
+
+        // 5. NetEase (cadangan) bila LRCLIB tidak punya versi tersinkron
+        val netease = NeteaseApi.fetchLyrics(
+            title = song.title,
+            artist = song.artist,
+            durationMs = song.durationMs
+        )
+        val neteaseFailed = netease.isFailure
+        val neteaseLrc = netease.getOrNull()?.syncedLyrics
+        val neteaseLines = parseLrcWithBackground(neteaseLrc)
+        if (neteaseLines.isNotEmpty()) {
+            val state = LyricsUiState.Synced(neteaseLines, SOURCE_NETEASE)
+            saveToDisk(key, "synced", lrclibResponse?.plainLyrics, neteaseLrc, SOURCE_NETEASE, 0L)
+            memoryCache.put(key, state)
+            errorUntil.remove(key)
+            return@withContext state
+        }
+
+        // 6. Lirik biasa: dari LRCLIB, atau lyrics.ovh sebagai cadangan terakhir
+        var plain = lrclibResponse?.plainLyrics
+        var plainSource = SOURCE_LRCLIB
+        var ovhFailed = false
+        if (plain.isNullOrBlank()) {
+            val ovh = LyricsOvhApi.fetchLyrics(
+                artist = LrclibApi.cleanArtist(song.artist),
+                title = LrclibApi.cleanTitle(song.title)
+            )
+            ovhFailed = ovh.isFailure
+            val ovhText = ovh.getOrNull()
+            if (!ovhText.isNullOrBlank()) {
+                plain = ovhText
+                plainSource = SOURCE_OVH
+            }
+        }
+        if (!plain.isNullOrBlank()) {
+            // Bila ada sumber yang gagal, coba lagi lebih cepat untuk mencari versi tersinkron
+            val ttl = if (lrclibFailed || neteaseFailed) PLAIN_RETRY_TTL_MS else PLAIN_TTL_MS
+            saveToDisk(key, "plain", plain, null, plainSource, now + ttl)
+            return@withContext LyricsUiState.Plain(plain, plainSource)
+        }
+
+        // 7. Tidak ada hasil. Bedakan "memang tidak ada" dari "sumber gagal dihubungi".
+        if (lrclibFailed || neteaseFailed || ovhFailed) {
+            errorUntil[key] = now + ERROR_COOLDOWN_MS
+            Log.w(TAG, "Lirik gagal dimuat (lrclib=$lrclibFailed, netease=$neteaseFailed, ovh=$ovhFailed)")
+            val failed = buildList {
+                if (lrclibFailed) add("LRCLIB")
+                if (neteaseFailed) add("NetEase")
+                if (ovhFailed) add("lyrics.ovh")
+            }
+            return@withContext stalePlain ?: LyricsUiState.Error(
+                failed.joinToString(", ") + " tidak dapat dihubungi."
+            )
+        }
+
+        saveToDisk(key, "none", null, null, "", now + NOT_FOUND_TTL_MS)
+        LyricsUiState.NotFound
     }
 
-    private fun parseLrclibResponse(response: com.example.still_wave_music_player.data.remote.LrclibResponse): LyricsUiState? {
-        return when {
-            response.instrumental -> LyricsUiState.Instrumental
-            !response.syncedLyrics.isNullOrBlank() -> {
-                val lines = LrcParser.parse(response.syncedLyrics)
-                if (lines.isNotEmpty()) {
-                    LyricsUiState.Synced(lines)
-                } else if (!response.plainLyrics.isNullOrBlank()) {
-                    LyricsUiState.Plain(response.plainLyrics)
-                } else null
-            }
-            !response.plainLyrics.isNullOrBlank() -> LyricsUiState.Plain(response.plainLyrics)
-            else -> null
+    /**
+     * Menghapus seluruh cache lirik (memori dan berkas). Dipakai tombol "Hapus cache" di Pengaturan.
+     */
+    fun clearCache() {
+        memoryCache.evictAll()
+        errorUntil.clear()
+        try {
+            lyricsDir.listFiles()?.forEach { it.delete() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal menghapus cache lirik: ${e.message}")
         }
     }
 
-    private suspend fun saveLyricsCache(
+    private fun parseLrcWithBackground(lrc: String?): List<LyricLine> {
+        return LrcParser.parse(lrc).map { line ->
+            val match = Regex("""^(.*?)(\\s+(\\([^()]+\\)))$""").matchEntire(line.text)
+            if (match == null) line else LyricLine(line.timeMs, match.groupValues[1].trim(), match.groupValues[3].trim())
+        }
+    }
+
+    private fun List<LyricLine>.isAcceptableFor(durationMs: Long): Boolean {
+        if (isEmpty()) return false
+        if (durationMs > 0L && last().timeMs > durationMs) return false
+        return true
+    }
+
+    private fun getCacheKey(song: Song): String {
+        val rawKey = song.videoId?.takeIf { it.isNotBlank() } ?: song.id
+        return rawKey.replace(Regex("""[^a-zA-Z0-9_\-]"""), "_")
+    }
+
+    private fun readFromDisk(key: String): CachedLyrics? {
+        val file = File(lyricsDir, "$key.json")
+        if (!file.exists()) return null
+
+        return try {
+            val json = JSONObject(file.readText(Charsets.UTF_8))
+            val now = System.currentTimeMillis()
+            // expiresAt tidak ada (cache versi lama) atau 0: permanen untuk synced/instrumental,
+            // tetapi dianggap kedaluwarsa untuk plain/none (cache lama kerap berisi hasil keliru).
+            val expiresAt = json.optLong("expiresAt", -1L)
+            val source = json.optString("source").ifBlank { SOURCE_LRCLIB }
+
+            when (json.optString("type")) {
+                "none" -> CachedLyrics(LyricsUiState.NotFound, expired = expiresAt <= 0L || now > expiresAt)
+                "instrumental" -> CachedLyrics(LyricsUiState.Instrumental, expired = false)
+                "synced" -> {
+                    val lines = parseLrcWithBackground(json.optString("syncedLyrics"))
+                    if (lines.isNotEmpty()) {
+                        CachedLyrics(LyricsUiState.Synced(lines, source), expired = false)
+                    } else {
+                        null
+                    }
+                }
+                "plain" -> {
+                    val plain = json.optString("plainLyrics").takeIf { it.isNotBlank() }
+                    if (plain != null) {
+                        CachedLyrics(
+                            LyricsUiState.Plain(plain, source),
+                            expired = expiresAt <= 0L || now > expiresAt
+                        )
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal membaca cache lirik berkas $key: ${e.message}")
+            null
+        }
+    }
+
+    private fun saveToDisk(
         key: String,
-        state: LyricsUiState,
+        type: String,
         plainLyrics: String?,
         syncedLyrics: String?,
-        source: String
+        source: String,
+        expiresAt: Long
     ) {
-        val type = when (state) {
-            is LyricsUiState.Synced -> "synced"
-            is LyricsUiState.Plain -> "plain"
-            is LyricsUiState.Instrumental -> "instrumental"
-            is LyricsUiState.NotFound, is LyricsUiState.Loading -> "none"
-        }
         try {
-            db.lyricsCacheDao().insert(
-                LyricsCache(
-                    songKey = key,
-                    type = type,
-                    plainLyrics = plainLyrics,
-                    syncedLyrics = syncedLyrics,
-                    source = source,
-                    cachedAt = System.currentTimeMillis()
-                )
-            )
+            val file = File(lyricsDir, "$key.json")
+            val json = JSONObject().apply {
+                put("type", type)
+                put("source", source)
+                put("expiresAt", expiresAt)
+                if (!plainLyrics.isNullOrBlank()) put("plainLyrics", plainLyrics)
+                if (!syncedLyrics.isNullOrBlank()) put("syncedLyrics", syncedLyrics)
+            }
+            file.writeText(json.toString(), Charsets.UTF_8)
         } catch (e: Exception) {
-            Log.w(TAG, "Gagal menyimpan cache lirik ke Room: ${e.message}")
+            Log.w(TAG, "Gagal menulis cache lirik berkas $key: ${e.message}")
         }
     }
 }

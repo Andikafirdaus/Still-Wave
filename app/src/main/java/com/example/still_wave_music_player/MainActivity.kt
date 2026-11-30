@@ -12,17 +12,18 @@ import com.example.still_wave_music_player.ui.theme.StillwavemusicplayerTheme
 /**
  * Entry point utama aplikasi Still Wave.
  * Mengaktifkan tampilan edge-to-edge dengan bilah sistem transparan
- * dan ikon bilah sistem terang di atas tema gelap.
+ * serta dukungan mode tema Gelap, Terang, dan Ikuti Sistem.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         setContent {
-            StillwavemusicplayerTheme {
+            // Still Wave memakai tema gelap sebagai identitas visual tetap.
+            StillwavemusicplayerTheme(darkTheme = true) {
                 AppRoot()
             }
         }

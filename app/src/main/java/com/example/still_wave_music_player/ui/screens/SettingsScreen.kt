@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,21 +46,26 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.still_wave_music_player.R
 import com.example.still_wave_music_player.data.repository.LyricsRepository
 import com.example.still_wave_music_player.data.repository.SearchHistoryRepository
 import com.example.still_wave_music_player.playback.SleepTimerState
 import com.example.still_wave_music_player.together.TogetherPreferences
 import com.example.still_wave_music_player.ui.theme.Accent
+import com.example.still_wave_music_player.ui.theme.Error
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.Background
 import com.example.still_wave_music_player.ui.theme.Border
 import com.example.still_wave_music_player.ui.theme.Surface
@@ -81,12 +87,17 @@ fun SettingsScreen(
     onAutoRadioChanged: (Boolean) -> Unit,
     crossfadeSeconds: Int,
     onCrossfadeChanged: (Int) -> Unit,
+    autoMixEnabled: Boolean,
+    onAutoMixChanged: (Boolean) -> Unit,
     isLyricsEnabled: Boolean,
     onLyricsEnabledChanged: (Boolean) -> Unit,
+    animationsEnabled: Boolean,
+    onAnimationsEnabledChanged: (Boolean) -> Unit,
     sleepTimerState: SleepTimerState,
     onOpenTimer: () -> Unit,
     playerViewModel: PlayerViewModel,
     onBack: () -> Unit,
+    onOpenCredit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -96,6 +107,8 @@ fun SettingsScreen(
     val togetherPrefs = remember(context) { TogetherPreferences(context) }
     var nickname by remember { mutableStateOf(togetherPrefs.nickname) }
     val searchHistoryRepo = remember(context) { SearchHistoryRepository.getInstance(context) }
+    val liquidGlassEnabled by playerViewModel.liquidGlassEnabled.collectAsStateWithLifecycle()
+    val equalizerPreset by playerViewModel.equalizerPreset.collectAsStateWithLifecycle()
 
     val appName = stringResource(id = R.string.app_name)
     val appVersion = remember(context) {
@@ -120,7 +133,6 @@ fun SettingsScreen(
 
     var pendingAction by remember { mutableStateOf<ConfirmAction?>(null) }
 
-    // ── State untuk Update Otomatis ──
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateHelper.UpdateInfo?>(null) }
     var isDownloading by remember { mutableStateOf(false) }
@@ -135,7 +147,6 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp)
             .padding(top = 8.dp, bottom = 96.dp + bottomInset)
     ) {
-        // Header dengan tombol kembali
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -162,7 +173,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 1. Pemutaran
         SettingsSectionHeader("Pemutaran")
         SettingsCard {
             SettingsSwitchRow(
@@ -170,6 +180,13 @@ fun SettingsScreen(
                 subtitle = "Menambahkan radio otomatis saat memutar lagu tunggal",
                 checked = isAutoRadioEnabled,
                 onCheckedChange = onAutoRadioChanged
+            )
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = "Auto Mix",
+                subtitle = "Transisi lagu otomatis dengan crossfade yang lebih halus",
+                checked = autoMixEnabled,
+                onCheckedChange = onAutoMixChanged
             )
             SettingsDivider()
             Column(
@@ -224,7 +241,7 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = 13.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) TextPrimary else TextMuted
+                                    color = if (isSelected) OnAccent else TextMuted
                                 )
                             )
                         }
@@ -243,7 +260,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 2. Timer tidur
         SettingsSectionHeader("Timer tidur")
         SettingsCard {
             SettingsClickableRow(
@@ -255,7 +271,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 3. Lirik
         SettingsSectionHeader("Lirik")
         SettingsCard {
             SettingsSwitchRow(
@@ -268,7 +283,27 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 4. Listening Together
+        SettingsSectionHeader("Tampilan")
+        SettingsCard {
+            SettingsSwitchRow(
+                title = "Liquid Glass",
+                subtitle = "Efek kaca transparan di navbar dan mini player",
+                checked = liquidGlassEnabled,
+                onCheckedChange = { playerViewModel.setLiquidGlassEnabled(it) }
+            )
+
+            SettingsDivider()
+
+            SettingsSwitchRow(
+                title = "Hapus animasi",
+                subtitle = "Matikan semua animasi untuk pengalaman lebih cepat",
+                checked = !animationsEnabled,
+                onCheckedChange = { onAnimationsEnabledChanged(!it) }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
         SettingsSectionHeader("Listening Together")
         SettingsCard {
             Column(
@@ -315,7 +350,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 5. Penyimpanan
         SettingsSectionHeader("Penyimpanan")
         SettingsCard {
             SettingsInfoRow(
@@ -344,7 +378,66 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 6. Tentang
+        SettingsSectionHeader("Audio")
+        SettingsCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = "Equalizer",
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextPrimary
+                    )
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Pilih preset equalizer untuk mengatur keseimbangan frekuensi",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SurfaceHigh)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val presets = listOf("Datar", "Bass", "Vocal", "Rock", "Pop")
+                    presets.forEach { preset ->
+                        val isSelected = equalizerPreset == preset
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSelected) Accent else Color.Transparent)
+                                .clickable { playerViewModel.setEqualizerPreset(preset) }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preset,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) OnAccent else TextSecondary
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
         SettingsSectionHeader("Tentang")
         SettingsCard {
             SettingsInfoRow(title = "Nama aplikasi", value = appName)
@@ -352,9 +445,15 @@ fun SettingsScreen(
             SettingsInfoRow(title = "Versi terpasang", value = appVersion)
             SettingsDivider()
 
-            // TOMBOL CEK UPDATE
             SettingsClickableRow(
-                title = "Periksa Pembaruan",
+                title = "Credit",
+                subtitle = "Lihat developer, teknologi, dan library",
+                onClick = { onOpenCredit() }
+            )
+            SettingsDivider()
+
+            SettingsClickableRow(
+                title = "Periksa pembaruan",
                 subtitle = if (isCheckingUpdate) "Memeriksa..." else "Cek versi terbaru dari GitHub",
                 onClick = {
                     if (!isCheckingUpdate) {
@@ -362,7 +461,7 @@ fun SettingsScreen(
                         UpdateHelper.checkForUpdate { info ->
                             isCheckingUpdate = false
                             if (info != null && info.version != appVersion) {
-                                updateInfo = info // Versi beda, munculkan dialog
+                                updateInfo = info
                             } else {
                                 Toast.makeText(context, "Anda sudah menggunakan versi terbaru", Toast.LENGTH_SHORT).show()
                             }
@@ -375,7 +474,6 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(16.dp))
     }
 
-    // ── Dialog Konfirmasi Hapus Data ──
     pendingAction?.let { action ->
         val title: String
         val message: String
@@ -433,7 +531,7 @@ fun SettingsScreen(
                     }
                     pendingAction = null
                 }) {
-                    Text("Hapus", color = Accent)
+                    Text("Hapus", color = Error)
                 }
             },
             dismissButton = {
@@ -444,14 +542,15 @@ fun SettingsScreen(
         )
     }
 
-    // ── Dialog Update Tersedia ──
     updateInfo?.let { info ->
+        val displayNotes = info.releaseNotes.ifBlank { "Perbaikan dan peningkatan." }
+
         AlertDialog(
             onDismissRequest = { if (!isDownloading) updateInfo = null },
             containerColor = Surface,
             title = {
                 Text(
-                    text = "Pembaruan Tersedia",
+                    text = "Pembaruan tersedia",
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
@@ -461,18 +560,32 @@ fun SettingsScreen(
             text = {
                 Column {
                     Text(
-                        text = "Versi ${info.version} tersedia. Versi Anda saat ini: $appVersion.",
-                        style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary)
+                        text = "Versi ${info.version}",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Catatan Rilis:",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = TextPrimary)
+                        text = "Yang baru",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
                     )
-                    Text(
-                        text = info.releaseNotes,
-                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
-                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = displayNotes,
+                            style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary)
+                        )
+                    }
 
                     if (isDownloading) {
                         Spacer(modifier = Modifier.height(16.dp))
@@ -494,6 +607,7 @@ fun SettingsScreen(
                 if (!isDownloading) {
                     Button(
                         onClick = {
+                            UpdateHelper.savePendingUpdate(context, info.version, displayNotes)
                             isDownloading = true
                             UpdateHelper.downloadApk(
                                 context = context,
@@ -512,14 +626,14 @@ fun SettingsScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Accent)
                     ) {
-                        Text("Unduh & Pasang", color = TextPrimary)
+                        Text("Perbarui", color = OnAccent)
                     }
                 }
             },
             dismissButton = {
                 if (!isDownloading) {
                     TextButton(onClick = { updateInfo = null }) {
-                        Text("Batal", color = TextSecondary)
+                        Text("Nanti", color = TextSecondary)
                     }
                 }
             }
@@ -530,7 +644,7 @@ fun SettingsScreen(
 private enum class ConfirmAction { CLEAR_CACHE, CLEAR_SEARCH_HISTORY, CLEAR_PLAY_HISTORY }
 
 @Composable
-private fun SettingsSectionHeader(title: String) {
+fun SettingsSectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleSmall.copy(
@@ -544,7 +658,7 @@ private fun SettingsSectionHeader(title: String) {
 }
 
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
+fun SettingsCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -556,7 +670,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingsDivider() {
+fun SettingsDivider() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -607,7 +721,7 @@ private fun SettingsSwitchRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled && onCheckedChange != null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = TextPrimary,
+                checkedThumbColor = OnAccent,
                 checkedTrackColor = Accent,
                 uncheckedThumbColor = TextSecondary,
                 uncheckedTrackColor = Surface,
@@ -654,7 +768,7 @@ private fun SettingsClickableRow(
 }
 
 @Composable
-private fun SettingsInfoRow(title: String, value: String) {
+fun SettingsInfoRow(title: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()

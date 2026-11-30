@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -84,8 +86,9 @@ fun QueueSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp)
+                .padding(bottom = 24.dp)
         ) {
             // Header: Judul "Antrean", badge "Radio", tombol "Bersihkan antrean"
             Row(
@@ -135,9 +138,10 @@ fun QueueSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             // Bagian Sedang Diputar
+
             if (currentSong != null) {
                 Text(
                     text = "Sedang diputar",
@@ -154,8 +158,49 @@ fun QueueSheet(
                     onRemove = null
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
             }
+
+            // AutoPlay seperti pada player referensi
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceHigh.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "∞",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Accent
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "AutoPlay",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Musik serupa akan dipilih setelah antrean selesai",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (isRadioQueue) "Aktif" else "Otomatis",
+                    fontSize = 11.sp,
+                    color = Accent,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Bagian Berikutnya
             Text(
@@ -183,8 +228,8 @@ fun QueueSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(320.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(upcomingItems, key = { _, (actualIndex, song) ->
                         song.id.ifBlank { song.videoId ?: "$actualIndex" } + "_$actualIndex"
@@ -203,26 +248,106 @@ fun QueueSheet(
 }
 
 @Composable
+fun QueueContent(
+    currentSong: Song?,
+    queue: List<Song>,
+    isRadioQueue: Boolean,
+    onJumpTo: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onClearQueue: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currentIndex = currentSong?.let { current ->
+        queue.indexOfFirst {
+            (it.id == current.id && it.id.isNotBlank()) ||
+                (!it.videoId.isNullOrBlank() && it.videoId == current.videoId)
+        }.takeIf { it >= 0 }
+    } ?: 0
+    val upcomingItems = if (currentIndex in queue.indices && currentIndex + 1 < queue.size) {
+        queue.subList(currentIndex + 1, queue.size).mapIndexed { offset, song ->
+            currentIndex + 1 + offset to song
+        }
+    } else emptyList()
+
+    Column(modifier = modifier.fillMaxSize().padding(horizontal = 28.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Antrean", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                if (isRadioQueue) {
+                    Text("Radio", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Accent,
+                        modifier = Modifier.background(SurfaceHigh, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
+                }
+            }
+            TextButton(onClick = onClearQueue, enabled = upcomingItems.isNotEmpty()) {
+                Text("Bersihkan", fontSize = 12.sp, color = if (upcomingItems.isNotEmpty()) Accent else TextMuted)
+            }
+        }
+
+        if (currentSong != null) {
+            Text("Sedang diputar", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                color = TextSecondary, modifier = Modifier.padding(bottom = 6.dp))
+            QueueSongRow(currentSong, true, {}, null, showDragHandle = false, showEqualizer = true)
+            Spacer(Modifier.height(18.dp))
+        }
+
+        Text("Berikutnya (${upcomingItems.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = TextSecondary, modifier = Modifier.padding(bottom = 6.dp))
+        if (upcomingItems.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text("Tidak ada lagu berikutnya dalam antrean", fontSize = 14.sp, color = TextMuted)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 120.dp)
+            ) {
+                itemsIndexed(upcomingItems, key = { _, (index, song) ->
+                    song.videoId?.takeIf { it.isNotBlank() } ?: song.id.ifBlank { "queue_$index" }
+                }) { _, (actualIndex, song) ->
+                    QueueSongRow(song, false, { onJumpTo(actualIndex) }, { onRemove(actualIndex) }, showDragHandle = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun QueueSongRow(
     song: Song,
     isCurrent: Boolean,
     onItemClick: () -> Unit,
-    onRemove: (() -> Unit)?
+    onRemove: (() -> Unit)?,
+    showDragHandle: Boolean = false,
+    showEqualizer: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isCurrent) SurfaceHigh else Surface)
+            .background(if (isCurrent) SurfaceHigh else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(onClick = onItemClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = if (isCurrent) 10.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (showDragHandle) {
+            Text(
+                text = "⋮⋮",
+                fontSize = 16.sp,
+                color = TextMuted,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+        }
+
         // Sampul
         Box(
             modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(if (isCurrent) 60.dp else 60.dp)
+                .clip(RoundedCornerShape(if (isCurrent) 10.dp else 9.dp))
                 .background(SurfaceHigh),
             contentAlignment = Alignment.Center
         ) {
@@ -231,7 +356,7 @@ private fun QueueSongRow(
                 AsyncImage(
                     model = thumb,
                     contentDescription = song.title,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(60.dp),
                     contentScale = ContentScale.Crop
                 )
             } else {
@@ -252,9 +377,9 @@ private fun QueueSongRow(
         ) {
             Text(
                 text = song.title,
-                fontSize = 14.sp,
+                fontSize = if (isCurrent) 15.sp else 14.sp,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                color = if (isCurrent) Accent else TextPrimary,
+                color = if (isCurrent) TextPrimary else TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -268,15 +393,19 @@ private fun QueueSongRow(
             )
         }
 
+        if (showEqualizer) {
+            Text("≋", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Accent,
+                modifier = Modifier.padding(horizontal = 8.dp))
+        }
+
         // Durasi
-        if (song.durationMs > 0L) {
+        if (song.durationMs > 0L)
             Text(
                 text = formatDurasi(song.durationMs),
                 fontSize = 12.sp,
                 color = TextMuted,
                 modifier = Modifier.padding(horizontal = 8.dp)
             )
-        }
 
         // Tombol Hapus per baris
         if (onRemove != null) {

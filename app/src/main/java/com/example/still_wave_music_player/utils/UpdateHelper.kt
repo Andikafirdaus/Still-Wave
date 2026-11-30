@@ -15,9 +15,12 @@ import java.io.File
 import java.io.FileOutputStream
 
 object UpdateHelper {
-    // URL API GitHub Anda
     private const val GITHUB_API_URL = "https://api.github.com/repos/Andikafirdaus/Still-Wave/releases/latest"
     private val client = OkHttpClient()
+
+    private const val PREFS_NAME = "update_prefs"
+    private const val KEY_TARGET_VERSION = "target_version"
+    private const val KEY_RELEASE_NOTES = "release_notes"
 
     data class UpdateInfo(
         val version: String,
@@ -35,8 +38,8 @@ object UpdateHelper {
                         return@Thread
                     }
                     val json = JSONObject(response.body?.string() ?: "")
-                    val tagName = json.getString("tag_name").replace("v", "") // Hapus huruf 'v'
-                    val notes = json.optString("body", "Tidak ada catatan rilis.")
+                    val tagName = json.getString("tag_name").replace("v", "")
+                    val notes = json.optString("body", "")
                     val assets = json.getJSONArray("assets")
 
                     var downloadUrl = ""
@@ -118,5 +121,38 @@ object UpdateHelper {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    fun savePendingUpdate(context: Context, version: String, releaseNotes: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            putString(KEY_TARGET_VERSION, version)
+            putString(KEY_RELEASE_NOTES, releaseNotes)
+            apply()
+        }
+    }
+
+    fun checkUpdateSuccess(context: Context): Pair<String, String>? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val targetVersion = prefs.getString(KEY_TARGET_VERSION, null) ?: return null
+        val releaseNotes = prefs.getString(KEY_RELEASE_NOTES, "") ?: ""
+
+        val currentVersion = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+
+        return if (currentVersion == targetVersion) {
+            Pair(targetVersion, releaseNotes)
+        } else {
+            null
+        }
+    }
+
+    fun clearPendingUpdate(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
     }
 }

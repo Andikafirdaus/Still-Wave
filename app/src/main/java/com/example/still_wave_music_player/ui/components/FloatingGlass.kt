@@ -1,5 +1,6 @@
 package com.example.still_wave_music_player.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -8,80 +9,110 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.example.still_wave_music_player.ui.theme.LocalAppColors
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.colorControls
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.Shadow
 
 /**
- * Permukaan "kaca gelap" (Opaque Dark Glass) tanpa blur.
- * Didesain ulang agar navbar tidak "nyaru" (menyatu) dengan background.
+ * Liquid glass ala BitChord — Kyant0/backdrop.
  *
- * Karakter visual:
- * 1. Warna dasar gelap pekat (Hitam/Abu gelap) dengan opacity 95% agar konten di belakang tidak mengganggu.
- * 2. Gradien tipis dari atas ke bawah untuk memberi kesan 3D melengkung.
- * 3. Border tipis putih transparan sebagai pemisah (rim light).
- * 4. Bayangan tebal (Drop shadow) agar benar-benar terlihat melayang.
+ * Kuncinya BUKAN gradient warna: permukaan kaca merekam UI yang ada di
+ * belakangnya (lihat [com.kyant.backdrop.backdrops.LayerBackdrop] yang dipasang
+ * di AppRoot), lalu menggambar rekaman itu kembali dengan pipeline
+ * colorControls -> blur -> lens, ditimpa tint tipis + rim [Highlight].
+ *
+ * Syarat: RenderEffect butuh Android 12 (API 31), lens shader butuh API 33.
+ */
+
+/** Blur backdrop butuh RenderEffect — Android 12 ke atas. */
+fun isGlassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/**
+ * Warna ikon/teks di atas kaca. Kaca menampilkan apa pun yang ada di
+ * belakangnya, jadi warna tema biasa tidak punya jangkar yang pasti:
+ * hitam di tema terang, putih di tema gelap — sama seperti BitChord.
+ */
+@Composable
+fun glassContentColor(): Color =
+    if (LocalAppColors.current.isDark) Color.White else Color(0xFF101013)
+
+/**
+ * Permukaan kaca.
+ *
+ * @param backdrop rekaman halaman di belakang permukaan ini. Kalau null
+ *   (API < 31 atau belum dipasang), jatuh ke isian semi-transparan tanpa blur.
  */
 @Composable
 fun FloatingGlass(
+    backdrop: Backdrop? = null,
     shape: Shape = RoundedCornerShape(28.dp),
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
-    // 1. Warna dasar kaca gelap (Solid namun sedikit transparan)
-    // Menggunakan warna Dark Gray/Charcoal agar menyatu dengan tema gelap aplikasi
-    val baseColor = Color(0xFF1E1E1E)
+    val isDark = LocalAppColors.current.isDark
 
-    // Gradien tipis untuk efek 3D kaca melengkung
-    val glassGradient = Brush.verticalGradient(
-        colors = listOf(
-            baseColor.copy(alpha = 0.98f), // Atas lebih solid
-            baseColor.copy(alpha = 0.85f)  // Bawah sedikit lebih tembus cahaya
-        )
-    )
+    if (enabled && backdrop != null && isGlassSupported()) {
+        val density = LocalDensity.current
+        val blurPx = with(density) { 10.dp.toPx() }
+        val refractionPx = with(density) { 18.dp.toPx() }
 
-    // 2. Border tipis untuk memisahkan dari background
-    val borderGradient = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.25f), // Garis atas (highlight)
-            Color.White.copy(alpha = 0.05f)  // Garis bawah (samar)
-        )
-    )
+        // Tint hanya 38-52%: sisanya konten di belakang yang menembus blur.
+        // Alpha tinggi (0.9) adalah kesalahan sebelumnya — hasilnya pil pekat.
+        val surfaceTint = if (isDark) {
+            Color(0xFF111114).copy(alpha = 0.38f)
+        } else {
+            Color(0xFFFFFFFF).copy(alpha = 0.52f)
+        }
 
-    Box(
-        modifier = modifier
-            // Bayangan tebal agar melayang
-            .shadow(
-                elevation = 20.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.8f),
-                spotColor = Color.Black.copy(alpha = 0.8f)
-            )
-            .clip(shape)
-            // Lapisan Kaca Gelap
-            .background(glassGradient)
-            // Border Kaca
-            .border(width = 1.dp, brush = borderGradient, shape = shape)
-            // Efek kilau (Glossy highlight) tipis di garis paling atas
-            .drawWithContent {
-                drawContent()
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.6f),
-                            Color.Transparent
+        Box(
+            modifier = modifier.drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = {
+                    // Saturasi dinaikkan supaya artwork di belakang tetap "hidup"
+                    colorControls(saturation = 1.6f)
+                    blur(blurPx)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        // Pembiasan tepi lensa — ini yang bikin terasa seperti kaca
+                        lens(
+                            refractionHeight = refractionPx,
+                            refractionAmount = refractionPx,
+                            depthEffect = true,
+                            chromaticAberration = true
                         )
-                    ),
-                    start = Offset(0f, 1f),
-                    end = Offset(size.width, 1f),
-                    strokeWidth = 1.5f
+                    }
+                },
+                highlight = { Highlight.Default },
+                shadow = { Shadow.Default },
+                onDrawSurface = { drawRect(surfaceTint) }
+            ),
+            content = content
+        )
+    } else {
+        // Fallback API < 31: tetap semi-transparan, tanpa blur/lens.
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(
+                    if (isDark) Color(0xFF1C1C1E).copy(alpha = 0.92f)
+                    else Color(0xFFFFFFFF).copy(alpha = 0.92f)
                 )
-            },
-        content = content
-    )
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = if (isDark) 0.16f else 0.55f),
+                    shape = shape
+                ),
+            content = content
+        )
+    }
 }

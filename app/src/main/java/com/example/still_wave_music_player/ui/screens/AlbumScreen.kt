@@ -1,5 +1,7 @@
 package com.example.still_wave_music_player.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,29 +11,43 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +61,7 @@ import com.example.still_wave_music_player.ui.components.AppIcons
 import com.example.still_wave_music_player.ui.components.ThumbnailArt
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
+import com.example.still_wave_music_player.ui.theme.Surface
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.ui.theme.TextPrimary
@@ -52,12 +69,6 @@ import com.example.still_wave_music_player.ui.theme.TextSecondary
 import com.example.still_wave_music_player.viewmodels.AlbumUiState
 import com.example.still_wave_music_player.viewmodels.AlbumViewModel
 
-/**
- * Layar rincian Album:
- * - Header: sampul album, judul, nama artis (bisa diklik ke layar artis), tahun.
- * - Tombol "Putar" dan "Acak".
- * - Daftar lagu: ketuk untuk memutar album tanpa radio.
- */
 @Composable
 fun AlbumScreen(
     browseId: String,
@@ -69,16 +80,34 @@ fun AlbumScreen(
 ) {
     val uiState by albumViewModel.uiState.collectAsStateWithLifecycle()
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+    var showMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(browseId) {
         albumViewModel.loadAlbum(browseId)
     }
 
+    // Animasi deteksi scroll untuk TopBar
+    val isCollapsed by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 300
+        }
+    }
+
+    val topBarColor by animateColorAsState(
+        targetValue = if (isCollapsed) Background else Color.Transparent,
+        label = "topBarColor"
+    )
+
+    val titleAlpha by animateFloatAsState(
+        targetValue = if (isCollapsed) 1f else 0f,
+        label = "titleAlpha"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
-            .statusBarsPadding()
     ) {
         when (val state = uiState) {
             is AlbumUiState.Memuat -> {
@@ -110,9 +139,7 @@ fun AlbumScreen(
                         ),
                         textAlign = TextAlign.Center
                     )
-
                     Spacer(modifier = Modifier.height(16.dp))
-
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -135,124 +162,159 @@ fun AlbumScreen(
 
             is AlbumUiState.Sukses -> {
                 val album = state.album
+
+                // BUG FIX 1: Jika API gagal kasih nama artis, ambil dari lagu pertama
+                val displayArtist = if (album.artist == "Artis tidak diketahui" || album.artist.isBlank()) {
+                    album.songs.firstOrNull()?.artist ?: album.artist
+                } else {
+                    album.artist
+                }
+
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        top = 8.dp,
                         bottom = 120.dp + bottomInset
                     )
                 ) {
-                    // Header Album
+                    // ── Header Gambar Full Width dengan Teks di Dalamnya ──
                     item {
-                        Column(
+                        val scrollOffset = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else 1000
+
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    // Efek parallax
+                                    translationY = scrollOffset * 0.5f
+                                }
                         ) {
+                            // Gambar Sampul
                             ThumbnailArt(
                                 thumbnailUrl = album.thumbnailUrl,
                                 contentDescription = "Sampul ${album.title}",
-                                modifier = Modifier.size(190.dp),
-                                shape = RoundedCornerShape(16.dp)
+                                modifier = Modifier.fillMaxSize(),
+                                shape = RoundedCornerShape(0.dp)
                             )
 
-                            Spacer(modifier = Modifier.height(18.dp))
-
-                            Text(
-                                text = album.title,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary
-                                ),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                            // Efek Gelap (Scrim Gradient) agar teks terbaca
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.4f),
+                                                Background
+                                            ),
+                                            startY = 300f,
+                                            endY = 1000f
+                                        )
+                                    )
                             )
 
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Text(
-                                text = album.artist,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (album.artistBrowseId != null) Accent else TextSecondary
-                                ),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.clickable(enabled = album.artistBrowseId != null) {
-                                    album.artistBrowseId?.let { onNavigateToArtist(it) }
-                                }
-                            )
-
-                            if (!album.year.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = album.year,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 13.sp,
-                                        color = TextMuted
-                                    ),
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(18.dp))
-
-                            // Tombol Putar dan Acak
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            // Teks Judul & Artis
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Accent)
-                                        .clickable(enabled = album.songs.isNotEmpty()) {
-                                            onPlaySongs(album.songs, 0)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Putar",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = TextPrimary
-                                        )
-                                    )
-                                }
+                                Text(
+                                    text = album.title,
+                                    style = MaterialTheme.typography.headlineLarge.copy(
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextPrimary
+                                    ),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
 
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(SurfaceHigh)
-                                        .clickable(enabled = album.songs.isNotEmpty()) {
-                                            onPlaySongs(album.songs.shuffled(), 0)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "Acak",
-                                        style = MaterialTheme.typography.labelLarge.copy(
+                                        text = displayArtist, // Gunakan displayArtist di sini
+                                        style = MaterialTheme.typography.bodyLarge.copy(
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = TextPrimary
-                                        )
+                                        ),
+                                        modifier = Modifier.clickable(enabled = album.artistBrowseId != null) {
+                                            album.artistBrowseId?.let { onNavigateToArtist(it) }
+                                        }
                                     )
+                                    if (!album.year.isNullOrBlank()) {
+                                        Text(
+                                            text = " • Album • ${album.year}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 14.sp,
+                                                color = TextSecondary
+                                            )
+                                        )
+                                    }
                                 }
                             }
-
-                            Spacer(modifier = Modifier.height(16.dp))
                         }
                     }
 
-                    // Daftar Lagu
+                    // ── Tombol Aksi (Kapsul & Bulat) ──
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Tombol Acak (Kiri)
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(SurfaceHigh)
+                                    .clickable(enabled = album.songs.isNotEmpty()) {
+                                        onPlaySongs(album.songs.shuffled(), 0)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Shuffle,
+                                    contentDescription = "Acak",
+                                    tint = if (album.songs.isNotEmpty()) TextPrimary else TextMuted,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+
+                            // Tombol Putar (Kanan, Bulat Besar)
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(if (album.songs.isNotEmpty()) TextPrimary else SurfaceHigh)
+                                    .clickable(enabled = album.songs.isNotEmpty()) {
+                                        onPlaySongs(album.songs, 0)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Play,
+                                    contentDescription = "Putar",
+                                    tint = if (album.songs.isNotEmpty()) Background else TextMuted,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .offset(x = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // ── Daftar Lagu ──
                     if (album.songs.isEmpty()) {
                         item {
                             Box(
@@ -279,7 +341,7 @@ fun AlbumScreen(
                                     .clickable {
                                         onPlaySongs(album.songs, index)
                                     }
-                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                    .padding(horizontal = 24.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -295,8 +357,8 @@ fun AlbumScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = song.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = 15.sp,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontSize = 16.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = TextPrimary
                                         ),
@@ -304,11 +366,11 @@ fun AlbumScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
 
-                                    if (song.artist != album.artist) {
+                                    if (song.artist != displayArtist && song.artist.isNotBlank()) {
                                         Text(
                                             text = song.artist,
                                             style = MaterialTheme.typography.bodySmall.copy(
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 color = TextSecondary
                                             ),
                                             maxLines = 1,
@@ -321,7 +383,7 @@ fun AlbumScreen(
                                     Text(
                                         text = formatDurasi(song.durationMs),
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            fontSize = 12.sp,
+                                            fontSize = 13.sp,
                                             color = TextSecondary
                                         ),
                                         modifier = Modifier.padding(start = 12.dp)
@@ -336,7 +398,7 @@ fun AlbumScreen(
                                         imageVector = AppIcons.MoreVert,
                                         contentDescription = "Menu aksi lagu ${song.title}",
                                         tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -346,18 +408,69 @@ fun AlbumScreen(
             }
         }
 
-        // Tombol Kembali melayang di kiri atas
-        IconButton(
-            onClick = onBack,
+        // ── Top Bar Melayang (Back & More) ──
+        Row(
             modifier = Modifier
-                .padding(top = 4.dp, start = 8.dp)
-                .size(44.dp)
+                .fillMaxWidth()
+                .background(topBarColor)
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = AppIcons.ArrowBack,
-                contentDescription = "Kembali",
-                tint = TextPrimary
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = AppIcons.ArrowBack,
+                    contentDescription = "Kembali",
+                    tint = TextPrimary
+                )
+            }
+
+            // Judul Album di Top Bar yang muncul saat di-scroll
+            val title = if (uiState is AlbumUiState.Sukses) (uiState as AlbumUiState.Sukses).album.title else ""
+            Text(
+                text = title,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .alpha(titleAlpha),
+                color = TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+
+            // BUG FIX 2: Menu Titik Tiga sekarang berfungsi
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.MoreVert,
+                        contentDescription = "Opsi Album",
+                        tint = TextPrimary
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    modifier = Modifier.background(Surface)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Segarkan", color = TextPrimary) },
+                        onClick = {
+                            showMenu = false
+                            albumViewModel.cobaLagi()
+                        }
+                    )
+                }
+            }
         }
     }
 }

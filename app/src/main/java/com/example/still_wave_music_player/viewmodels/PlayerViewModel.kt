@@ -23,6 +23,7 @@ import com.example.still_wave_music_player.data.repository.FavoritesRepository
 import com.example.still_wave_music_player.data.repository.HistoryRepository
 import com.example.still_wave_music_player.data.repository.LyricsRepository
 import com.example.still_wave_music_player.data.repository.SettingsRepository
+import com.example.still_wave_music_player.data.repository.ThemeMode
 import com.example.still_wave_music_player.playback.MusicService
 import com.example.still_wave_music_player.playback.SleepTimerManager // TAMBAHAN IMPORT
 import com.example.still_wave_music_player.playback.SleepTimerState // TAMBAHAN IMPORT
@@ -92,7 +93,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val settingsRepository = SettingsRepository.getInstance(application)
     val isAutoRadioEnabled: StateFlow<Boolean> = settingsRepository.isAutoRadioEnabled
     val crossfadeSeconds: StateFlow<Int> = settingsRepository.crossfadeSeconds
+    val autoMixEnabled: StateFlow<Boolean> = settingsRepository.autoMixEnabled
     val isLyricsEnabled: StateFlow<Boolean> = settingsRepository.isLyricsEnabled
+    val animationsEnabled: StateFlow<Boolean> = settingsRepository.animationsEnabled
+    val themeMode: StateFlow<ThemeMode> = settingsRepository.themeMode
+    val liquidGlassEnabled: StateFlow<Boolean> = settingsRepository.liquidGlassEnabled
+    val equalizerPreset: StateFlow<String> = settingsRepository.equalizerPreset
 
     fun setAutoRadioEnabled(enabled: Boolean) {
         settingsRepository.setAutoRadioEnabled(enabled)
@@ -102,8 +108,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         settingsRepository.setCrossfadeSeconds(seconds)
     }
 
+    fun setAutoMixEnabled(enabled: Boolean) {
+        settingsRepository.setAutoMixEnabled(enabled)
+    }
+
     fun setLyricsEnabled(enabled: Boolean) {
         settingsRepository.setLyricsEnabled(enabled)
+    }
+
+    fun setAnimationsEnabled(enabled: Boolean) {
+        settingsRepository.setAnimationsEnabled(enabled)
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        settingsRepository.setThemeMode(mode)
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        settingsRepository.setLiquidGlassEnabled(enabled)
+    }
+
+    fun setEqualizerPreset(preset: String) {
+        settingsRepository.setEqualizerPreset(preset)
     }
 
     suspend fun clearPlayHistory() {

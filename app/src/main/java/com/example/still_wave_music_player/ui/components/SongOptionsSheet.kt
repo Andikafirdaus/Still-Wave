@@ -120,7 +120,7 @@ fun SongOptionsSheet(
             OptionRow(
                 icon = if (isFavorite) AppIcons.FavoriteFilled else AppIcons.Favorite,
                 title = if (isFavorite) "Hapus dari favorit" else "Favoritkan",
-                tint = if (isFavorite) Accent else TextPrimary
+                tint = if (isFavorite) Accent else TextSecondary
             ) {
                 playerViewModel.toggleFavorite(song)
                 onDismissRequest()
@@ -185,7 +185,7 @@ fun SongOptionsSheet(
                     icon = AppIcons.Timer,
                     title = "Timer Tidur",
                     subtitle = timerSubtitle,
-                    tint = if (sleepTimerState.isActive) Accent else TextPrimary
+                    tint = if (sleepTimerState.isActive) Accent else TextSecondary
                 ) {
                     onOpenTimer() // Menutup menu dan membuka sheet timer
                     onDismissRequest()
@@ -200,9 +200,10 @@ private fun OptionRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
-    tint: Color = TextPrimary,
+    tint: Color = Color.Unspecified,
     onClick: () -> Unit
 ) {
+    val resolvedTint = if (tint != Color.Unspecified) tint else TextPrimary
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -214,7 +215,7 @@ private fun OptionRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tint,
+            tint = resolvedTint,
             modifier = Modifier.size(24.dp)
         )
         Spacer(modifier = Modifier.width(16.dp))
@@ -222,7 +223,7 @@ private fun OptionRow(
             Text(
                 text = title,
                 fontSize = 16.sp,
-                color = tint
+                color = resolvedTint
             )
             if (subtitle != null) {
                 Text(

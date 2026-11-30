@@ -46,6 +46,7 @@ import com.example.still_wave_music_player.data.model.OnlinePlaylistSearchResult
 import com.example.still_wave_music_player.ui.components.AppIcons
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.ui.theme.TextPrimary
@@ -127,7 +128,7 @@ fun MoodScreen(
                     Text(
                         text = "Coba lagi",
                         style = MaterialTheme.typography.labelLarge.copy(
-                            color = TextPrimary,
+                            color = OnAccent,
                             fontWeight = FontWeight.SemiBold
                         )
                     )
@@ -273,29 +274,36 @@ private fun MoodPlaylistCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = playlist.title,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = TextPrimary
-            ),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        val sub = playlist.author ?: playlist.songCount
-        if (!sub.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(2.dp))
+        // Padding horizontal kecil agar huruf pertama tidak terpotong clip
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 1.dp)
+        ) {
             Text(
-                text = sub,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
-                    color = TextSecondary
+                text = playlist.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = TextPrimary
                 ),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+
+            val sub = playlist.author ?: playlist.songCount
+            if (!sub.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

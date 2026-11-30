@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,7 +86,10 @@ import com.example.still_wave_music_player.data.model.TopResultType
 import com.example.still_wave_music_player.ui.components.AppIcons
 import com.example.still_wave_music_player.ui.components.SearchBarField
 import com.example.still_wave_music_player.ui.components.ThumbnailArt
+import com.example.still_wave_music_player.ui.components.contentColorFor
 import com.example.still_wave_music_player.ui.theme.Accent
+import com.example.still_wave_music_player.ui.theme.Error
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.Background
 import com.example.still_wave_music_player.ui.theme.Border
 import com.example.still_wave_music_player.ui.theme.Motion
@@ -93,6 +97,7 @@ import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.ui.theme.TextPrimary
 import com.example.still_wave_music_player.ui.theme.TextSecondary
+import com.example.still_wave_music_player.data.remote.ArtistArtworkApi
 import com.example.still_wave_music_player.viewmodels.OnlineSearchCategory
 import com.example.still_wave_music_player.viewmodels.OnlineSearchUiState
 import com.example.still_wave_music_player.viewmodels.OnlineSearchViewModel
@@ -131,6 +136,7 @@ fun SearchScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val imePadding = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
 
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
     var isSearchSubmitted by rememberSaveable { mutableStateOf(false) }
@@ -220,7 +226,7 @@ fun SearchScreen(
                         text = "Hapus",
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.Bold,
-                            color = Accent
+                            color = Error
                         )
                     )
                 }
@@ -250,7 +256,7 @@ fun SearchScreen(
             .statusBarsPadding(),
         contentPadding = PaddingValues(
             top = 16.dp,
-            bottom = 164.dp + bottomInset
+            bottom = (164.dp + bottomInset + imePadding).coerceAtLeast(164.dp + bottomInset)
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -451,7 +457,7 @@ fun SearchScreen(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Accent
+                                    color = Error
                                 ),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -788,7 +794,8 @@ fun SearchScreen(
                             items(popularList, key = { "populer_${it.id}" }) { popSong ->
                                 TrackRowItem(
                                     song = popSong,
-                                    onClick = { onPlaySong(popSong, popularList) },
+                                    // Lagu populer: lagu diketuk dulu, lalu radio lagu serupa (SINGLE_ONLINE).
+                                    onClick = { onPlaySong(popSong, emptyList()) },
                                     onMoreClick = { onOpenAddToPlaylist(popSong) },
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
@@ -902,7 +909,9 @@ fun SearchScreen(
                     items(state.daftar, key = { it.id }) { song ->
                         TrackRowItem(
                             song = song,
-                            onClick = { onPlaySong(song, state.daftar) },
+                            // Tab Lagu: lagu diketuk dulu, lalu radio lagu serupa (SINGLE_ONLINE).
+                            // Daftar hasil pencarian TIDAK dijadikan antrean.
+                            onClick = { onPlaySong(song, emptyList()) },
                             onMoreClick = { onOpenAddToPlaylist(song) },
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
@@ -939,6 +948,10 @@ private fun MoodCard(
 ) {
     var hasError by remember(tile.title, coverUrl) { mutableStateOf(false) }
 
+    // Warna konten (teks + ikon cadangan) ditentukan dari luminansi warna kartu,
+    // bukan dari tema — sehingga terbaca baik di mode terang maupun gelap.
+    val contentColor = remember(tile.solidColor) { contentColorFor(tile.solidColor) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -952,7 +965,7 @@ private fun MoodCard(
             style = MaterialTheme.typography.titleMedium.copy(
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = contentColor
             ),
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -983,7 +996,7 @@ private fun MoodCard(
                 Icon(
                     imageVector = tile.icon,
                     contentDescription = tile.title,
-                    tint = Color.White.copy(alpha = 0.85f),
+                    tint = contentColor.copy(alpha = 0.85f),
                     modifier = Modifier.size(36.dp)
                 )
             }
@@ -993,6 +1006,9 @@ private fun MoodCard(
 
 @Composable
 private fun ArtistRowItem(artist: ArtistSearchResult, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    LaunchedEffect(artist.browseId) {
+        ArtistArtworkApi.prefetch(artist.name)
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1079,7 +1095,7 @@ private fun AlbumRowItem(album: AlbumSearchResult, onClick: () -> Unit, modifier
 private fun SearchCategoryChip(label: String, isSelected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     val targetBgColor = if (isSelected) Accent else SurfaceHigh
-    val targetTextColor = if (isSelected) TextPrimary else TextSecondary
+    val targetTextColor = if (isSelected) OnAccent else TextSecondary
     val bgColor by animateColorAsState(
         targetValue = targetBgColor,
         animationSpec = spring(
@@ -1197,6 +1213,9 @@ private fun TopResultCard(
 
 @Composable
 private fun ArtistCircularItem(artist: ArtistSearchResult, onClick: () -> Unit) {
+    LaunchedEffect(artist.browseId) {
+        ArtistArtworkApi.prefetch(artist.name)
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -1250,25 +1269,32 @@ private fun AlbumSquareCard(album: AlbumSearchResult, onClick: () -> Unit) {
             shape = RoundedCornerShape(10.dp)
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = album.title,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimary
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        val sub = if (!album.year.isNullOrBlank()) "${album.artist} • ${album.year}" else album.artist
-        Text(
-            text = sub,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 11.sp,
-                color = TextSecondary
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        // Padding horizontal kecil agar huruf pertama tidak terpotong clip
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 1.dp)
+        ) {
+            Text(
+                text = album.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val sub = if (!album.year.isNullOrBlank()) "${album.artist} • ${album.year}" else album.artist
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

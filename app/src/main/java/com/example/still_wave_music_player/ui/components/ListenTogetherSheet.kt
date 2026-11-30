@@ -60,6 +60,10 @@ import com.example.still_wave_music_player.together.TogetherPreferences
 import com.example.still_wave_music_player.together.TogetherStatus
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Border
+import com.example.still_wave_music_player.ui.theme.ErrorBorder
+import com.example.still_wave_music_player.ui.theme.ErrorContainer
+import com.example.still_wave_music_player.ui.theme.OnAccent
+import com.example.still_wave_music_player.ui.theme.OnErrorContainer
 import com.example.still_wave_music_player.ui.theme.Surface
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
@@ -155,7 +159,7 @@ fun ListenTogetherSheet(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = OnAccent
                             )
                         )
                     }
@@ -168,14 +172,14 @@ fun ListenTogetherSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF3B1E22))
-                        .border(1.dp, Color(0xFF6B2B31), RoundedCornerShape(12.dp))
+                        .background(ErrorContainer)
+                        .border(1.dp, ErrorBorder, RoundedCornerShape(12.dp))
                         .padding(12.dp)
                 ) {
                     Text(
                         text = uiState.pesanGalat ?: "Terjadi kesalahan",
                         style = MaterialTheme.typography.bodySmall.copy(
-                            color = Color(0xFFFFB4AB),
+                            color = OnErrorContainer,
                             fontWeight = FontWeight.Medium
                         )
                     )
@@ -328,7 +332,7 @@ fun ListenTogetherSheet(
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent,
-                                    contentColor = Color.White
+                                    contentColor = OnAccent
                                 ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -347,9 +351,9 @@ fun ListenTogetherSheet(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = Color(0xFFFFB4AB)
+                            contentColor = OnErrorContainer
                         ),
-                        border = BorderStroke(1.dp, Color(0xFF6B2B31)),
+                        border = BorderStroke(1.dp, ErrorBorder),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
@@ -371,7 +375,7 @@ fun ListenTogetherSheet(
                                 .height(48.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Accent,
-                                contentColor = Color.White
+                                contentColor = OnAccent
                             ),
                             shape = RoundedCornerShape(14.dp)
                         ) {
@@ -456,7 +460,7 @@ fun ListenTogetherSheet(
                                 modifier = Modifier.height(48.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent,
-                                    contentColor = Color.White,
+                                    contentColor = OnAccent,
                                     disabledContainerColor = Surface,
                                     disabledContentColor = TextMuted
                                 ),

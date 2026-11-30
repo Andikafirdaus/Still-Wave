@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,6 +47,7 @@ import com.example.still_wave_music_player.together.ListenTogetherManager
 import com.example.still_wave_music_player.together.TogetherStatus
 import com.example.still_wave_music_player.ui.components.AppIcons
 import com.example.still_wave_music_player.ui.theme.Accent
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.Background
 import com.example.still_wave_music_player.ui.theme.Border
 import com.example.still_wave_music_player.ui.theme.Surface
@@ -69,7 +71,7 @@ fun TogetherScreen() {
             .statusBarsPadding(),
         contentPadding = PaddingValues(
             top = 16.dp,
-            bottom = 164.dp + bottomInset
+            bottom = (164.dp + bottomInset + WindowInsets.ime.asPaddingValues().calculateBottomPadding()).coerceAtLeast(164.dp + bottomInset)
         ),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
@@ -139,7 +141,7 @@ fun TogetherScreen() {
                             colors = ButtonDefaults.buttonColors(containerColor = Accent),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Buat Ruang Baru", fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text("Buat Ruang Baru", fontWeight = FontWeight.Bold, color = OnAccent)
                         }
                     }
                 }
@@ -275,7 +277,7 @@ fun TogetherScreen() {
                                 text = if (uiState.isPartnerOnline) "${uiState.partnerName ?: "Teman"} Online" else "Menunggu Teman...",
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.Medium,
-                                    color = if (uiState.isPartnerOnline) Accent else TextSecondary
+                                    color = if (uiState.isPartnerOnline) TextPrimary else TextSecondary
                                 )
                             )
                         }

@@ -121,6 +121,19 @@ class PlaylistRepository(
         }
     }
 
+    /**
+     * Menyimpan path file sampul custom untuk daftar putar.
+     * `coverPath` adalah path lokal (penyimpanan internal aplikasi) atau null
+     * untuk menghapus sampul custom dan kembali menampilkan kolase.
+     */
+    suspend fun updateCover(playlist: Playlist, coverPath: String?) {
+        try {
+            playlistDao.update(playlist.copy(coverUri = coverPath))
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal menyimpan sampul daftar putar: ${e.message}")
+        }
+    }
+
     suspend fun deletePlaylist(playlist: Playlist) {
         try {
             songDao.deleteAllForPlaylist(playlist.id)

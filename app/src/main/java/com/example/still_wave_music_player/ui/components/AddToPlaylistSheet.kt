@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Border
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.Surface
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
@@ -126,7 +127,7 @@ fun AddToPlaylistSheet(
                     Icon(
                         imageVector = AppIcons.Add,
                         contentDescription = "Daftar putar baru",
-                        tint = TextPrimary,
+                        tint = OnAccent,
                         modifier = Modifier.size(20.dp)
                     )
                 }

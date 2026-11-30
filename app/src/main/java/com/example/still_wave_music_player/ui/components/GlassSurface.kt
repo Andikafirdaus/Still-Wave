@@ -30,11 +30,13 @@ fun GlassSurface(
     backdropState: Backdrop,
     shape: Shape = RectangleShape,
     blurRadiusDp: Dp = 20.dp,
-    fillColor: Color = GlassHighlight,
-    borderColor: Color = GlassBorder,
+    fillColor: Color = Color.Unspecified,
+    borderColor: Color = Color.Unspecified,
     borderWidth: Dp = 1.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val resolvedFillColor = if (fillColor != Color.Unspecified) fillColor else GlassHighlight
+    val resolvedBorderColor = if (borderColor != Color.Unspecified) borderColor else GlassBorder
     val supportsBlur = false
 
     if (supportsBlur) {
@@ -51,18 +53,18 @@ fun GlassSurface(
                         blur(blurRadiusPx)
                     },
                     onDrawSurface = {
-                        drawRect(fillColor)
+                        drawRect(resolvedFillColor)
                     }
                 )
-                .border(width = borderWidth, color = borderColor, shape = shape),
+                .border(width = borderWidth, color = resolvedBorderColor, shape = shape),
             content = content
         )
     } else {
         Box(
             modifier = modifier
                 .clip(shape)
-                .drawBehind { drawRect(fillColor) }
-                .border(width = borderWidth, color = borderColor, shape = shape),
+                .drawBehind { drawRect(resolvedFillColor) }
+                .border(width = borderWidth, color = resolvedBorderColor, shape = shape),
             content = content
         )
     }

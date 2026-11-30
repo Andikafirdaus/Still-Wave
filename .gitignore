@@ -27,3 +27,5 @@ captures/
 Thumbs.db
 
 app/release/
+
+/graphify-out/

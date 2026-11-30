@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +49,7 @@ import com.example.still_wave_music_player.together.TogetherStatus
 import com.example.still_wave_music_player.ui.components.AlbumArt
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Motion
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.TextPrimary
 
 /**
@@ -65,7 +68,13 @@ fun MiniPlayer(
     isBuffering: Boolean = false,
     onOpenPlayer: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSwipeUp: () -> Unit = {},
+    backdrop: com.kyant.backdrop.Backdrop? = null,
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
+    showSkipControls: Boolean = true,
+    liquidGlassEnabled: Boolean = true
 ) {
     AnimatedVisibility(
         visible = song != null,
@@ -98,6 +107,8 @@ fun MiniPlayer(
         if (song == null) return@AnimatedVisibility
 
         FloatingGlass(
+            backdrop = backdrop,
+            enabled = liquidGlassEnabled,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
@@ -109,6 +120,22 @@ fun MiniPlayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable { onOpenPlayer() }
+                    .pointerInput(Unit) {
+                        var totalDrag = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onDragEnd = { totalDrag = 0f },
+                            onDragCancel = { totalDrag = 0f },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDrag += dragAmount
+                                if (totalDrag < -40.dp.toPx()) {
+                                    totalDrag = 0f
+                                    onSwipeUp()
+                                }
+                            }
+                        )
+                    }
             ) {
                 Row(
                     modifier = Modifier
@@ -155,7 +182,7 @@ fun MiniPlayer(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = OnAccent
                                 )
                             )
                         }
@@ -163,12 +190,32 @@ fun MiniPlayer(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
+                    // Tombol prev — hanya tampil saat navbar expanded (ruang cukup)
+                    if (showSkipControls) {
+                        MiniSkipButton(
+                            icon = AppIcons.SkipPrevious,
+                            description = "Lagu sebelumnya",
+                            onClick = onPrevious
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                    }
+
                     // Tombol Putar / Jeda bulat mandiri di kanan (tidak ikut membuka layar penuh)
                     MiniPlayPauseButton(
                         isPlaying = isPlaying,
                         isBuffering = isBuffering,
                         onClick = onTogglePlayPause
                     )
+
+                    // Tombol next — hanya tampil saat navbar expanded
+                    if (showSkipControls) {
+                        Spacer(modifier = Modifier.width(2.dp))
+                        MiniSkipButton(
+                            icon = AppIcons.SkipNext,
+                            description = "Lagu berikutnya",
+                            onClick = onNext
+                        )
+                    }
                 }
 
                 // Garis progres tipis (2dp, warna Accent) di tepi bawah kapsul
@@ -238,5 +285,53 @@ private fun MiniPlayPauseButton(
                 modifier = Modifier.size(22.dp)
             )
         }
+    }
+}
+
+/**
+ * Tombol prev / next kecil (36dp) di Mini Player. Area sentuh tetap 36dp
+ * supaya nyaman dipakai tanpa melebarkan kapsul.
+ */
+@Composable
+private fun MiniSkipButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isPressed by remember { mutableStateOf(false) }
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.80f else 1f,
+        animationSpec = spring(
+            dampingRatio = Motion.Bouncy.dampingRatio,
+            stiffness = Motion.Bouncy.stiffness
+        ),
+        label = "mini_skip_scale"
+    )
+
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .scale(scale)
+            .clip(CircleShape)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        isPressed = true
+                        tryAwaitRelease()
+                        isPressed = false
+                    },
+                    onTap = { onClick() }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = TextPrimary.copy(alpha = 0.85f),
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

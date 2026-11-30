@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -37,8 +38,12 @@ object LyricsOvhApi {
             }
 
             val responseCode = conn.responseCode
-            if (responseCode != 200) {
+            if (responseCode == 404) {
                 return@withContext Result.success(null)
+            }
+            if (responseCode != 200) {
+                // Gangguan server: jangan dianggap "lirik tidak ada"
+                return@withContext Result.failure(IOException("lyrics.ovh HTTP $responseCode"))
             }
 
             val jsonStr = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -47,7 +52,7 @@ object LyricsOvhApi {
             Result.success(lyrics)
         } catch (e: Exception) {
             Log.w(TAG, "Gagal mengambil lirik dari lyrics.ovh: ${e.message}")
-            Result.success(null)
+            Result.failure(e)
         }
     }
 }

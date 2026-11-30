@@ -16,10 +16,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -28,10 +28,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,12 +42,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.ui.components.AppIcons
+import com.example.still_wave_music_player.ui.components.PlaylistActionButtons
+import com.example.still_wave_music_player.ui.components.PlaylistHeroCover
+import com.example.still_wave_music_player.ui.components.PlaylistTopBar
 import com.example.still_wave_music_player.ui.components.ThumbnailArt
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Background
-import com.example.still_wave_music_player.ui.theme.Border
+import com.example.still_wave_music_player.ui.theme.OnAccent
 import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.ui.theme.TextPrimary
@@ -64,6 +71,13 @@ fun OnlinePlaylistScreen(
     val uiState by playlistViewModel.uiState.collectAsStateWithLifecycle()
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
+    val listState = rememberLazyListState()
+    val isCollapsed by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 300
+        }
+    }
+
     LaunchedEffect(browseId) {
         playlistViewModel.loadPlaylist(browseId)
     }
@@ -72,7 +86,6 @@ fun OnlinePlaylistScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
-            .statusBarsPadding()
     ) {
         when (val state = uiState) {
             is OnlinePlaylistUiState.Memuat -> {
@@ -86,6 +99,13 @@ fun OnlinePlaylistScreen(
                         strokeWidth = 3.dp
                     )
                 }
+
+                // Tombol kembali tetap dapat diakses di bagian atas
+                PlaylistTopBar(
+                    title = "",
+                    isCollapsed = false,
+                    onBack = onBack
+                )
             }
 
             is OnlinePlaylistUiState.Galat -> {
@@ -122,139 +142,76 @@ fun OnlinePlaylistScreen(
                         Text(
                             text = "Coba lagi",
                             style = MaterialTheme.typography.labelLarge.copy(
-                                color = TextPrimary,
+                                color = OnAccent,
                                 fontWeight = FontWeight.SemiBold
                             )
                         )
                     }
                 }
+
+                // Tombol kembali tetap dapat diakses di bagian atas
+                PlaylistTopBar(
+                    title = "",
+                    isCollapsed = false,
+                    onBack = onBack
+                )
             }
 
             is OnlinePlaylistUiState.Sukses -> {
                 val details = state.details
                 val songs = details.songs
 
+                // Baris info: "tahun • N lagu" atau "N lagu"
+                val infoText = buildString {
+                    val parts = mutableListOf<String>()
+                    details.year?.let { parts.add(it) }
+                    if (songs.isNotEmpty()) parts.add("${songs.size} lagu")
+                    append(parts.joinToString(" • "))
+                }
+
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        top = 56.dp,
                         bottom = 120.dp + bottomInset
                     )
                 ) {
-                    // Header Playlist
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            ThumbnailArt(
-                                thumbnailUrl = details.thumbnailUrl,
-                                contentDescription = details.title,
-                                modifier = Modifier.size(180.dp).clip(RoundedCornerShape(12.dp))
-                            )
+                    // Item 1: Sampul Penuh Hero bergaya Album
+                    item(key = "header_hero") {
+                        val scrollOffset = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset else 1000
 
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            Text(
-                                text = details.title,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 22.sp,
-                                    color = TextPrimary
-                                ),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            details.author?.let { author ->
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = author,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = TextSecondary,
-                                        fontSize = 15.sp
-                                    ),
-                                    textAlign = TextAlign.Center
+                        PlaylistHeroCover(
+                            title = details.title,
+                            info = infoText,
+                            scrollOffset = scrollOffset,
+                            cover = {
+                                AsyncImage(
+                                    model = details.thumbnailUrl,
+                                    contentDescription = details.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
-
-                            val infoParts = mutableListOf<String>()
-                            details.year?.let { infoParts.add(it) }
-                            if (songs.isNotEmpty()) {
-                                infoParts.add("${songs.size} lagu")
-                            }
-                            if (infoParts.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = infoParts.joinToString(" • "),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = TextMuted,
-                                        fontSize = 13.sp
-                                    )
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(20.dp))
-
-                            // Tombol Putar & Acak
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (songs.isNotEmpty()) Accent else SurfaceHigh)
-                                        .clickable(enabled = songs.isNotEmpty()) {
-                                            onPlaySongs(songs, 0)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Putar",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (songs.isNotEmpty()) TextPrimary else TextMuted
-                                        )
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(SurfaceHigh)
-                                        .clickable(enabled = songs.isNotEmpty()) {
-                                            val shuffled = songs.shuffled()
-                                            if (shuffled.isNotEmpty()) onPlaySongs(shuffled, 0)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Acak",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (songs.isNotEmpty()) TextPrimary else TextMuted
-                                        )
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(16.dp))
-                        }
+                        )
                     }
 
-                    // Daftar Lagu
+                    // Item 2: Baris Tombol Acak & Putar
+                    item(key = "header_actions") {
+                        PlaylistActionButtons(
+                            songsEmpty = songs.isEmpty(),
+                            onShuffle = {
+                                val shuffled = songs.shuffled()
+                                if (shuffled.isNotEmpty()) onPlaySongs(shuffled, 0)
+                            },
+                            onPlay = {
+                                if (songs.isNotEmpty()) onPlaySongs(songs, 0)
+                            }
+                        )
+                    }
+
+                    // Item 3: Daftar Lagu
                     if (songs.isEmpty()) {
-                        item {
+                        item(key = "empty_playlist") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -350,21 +307,17 @@ fun OnlinePlaylistScreen(
                         }
                     }
                 }
-            }
-        }
 
-        // Tombol Kembali melayang di kiri atas
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .padding(top = 4.dp, start = 8.dp)
-                .size(44.dp)
-        ) {
-            Icon(
-                imageVector = AppIcons.ArrowBack,
-                contentDescription = "Kembali",
-                tint = TextPrimary
-            )
+                // Bilah Atas Melayang (Floating TopBar) di atas LazyColumn
+                PlaylistTopBar(
+                    title = details.title,
+                    isCollapsed = isCollapsed,
+                    onBack = onBack,
+                    menuActions = listOf(
+                        "Segarkan" to { playlistViewModel.cobaLagi() }
+                    )
+                )
+            }
         }
     }
 }

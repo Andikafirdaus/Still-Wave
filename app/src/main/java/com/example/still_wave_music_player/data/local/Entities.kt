@@ -138,13 +138,17 @@ fun Song.toFavoriteSong(): FavoriteSong {
 
 /**
  * Entitas daftar putar (Playlist).
+ * `coverUri` menyimpan path file gambar sampul custom di penyimpanan
+ * internal aplikasi. Null berarti belum ada sampul custom dan UI akan
+ * menampilkan kolase dari sampul lagu-lagu di dalam daftar putar.
  */
 @Entity(tableName = "playlists")
 data class Playlist(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val name: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val coverUri: String? = null
 )
 
 /**
@@ -214,6 +218,7 @@ fun Song.toPlaylistSong(playlistId: Long, position: Int): PlaylistSong {
 
 /**
  * Entitas cache lirik lagu lokal di Room.
+ * cacheVersion: version 1 = lama (24h plain), version 2 = baru (6h plain + versioning)
  */
 @Entity(tableName = "lyrics_cache")
 data class LyricsCache(
@@ -223,5 +228,6 @@ data class LyricsCache(
     val plainLyrics: String? = null,
     val syncedLyrics: String? = null,
     val source: String? = null,
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    val cacheVersion: Int = 2
 )

@@ -11,6 +11,8 @@ sealed class Screen(val route: String, val title: String) {
 
     data object Pengaturan : Screen("pengaturan", "Pengaturan")
 
+    data object Credit : Screen("credit", "Credit")
+
     data object Artis : Screen("artis/{browseId}", "Artis") {
         fun createRoute(browseId: String): String = "artis/$browseId"
     }
@@ -25,10 +27,15 @@ sealed class Screen(val route: String, val title: String) {
 
     // ── PASTIKAN BAGIAN INI ADA DI DALAM SEALED CLASS ──
     data object Mood : Screen("mood/{moodName}", "Suasana") {
-        fun createRoute(moodName: String): String = "mood/$moodName"
+        fun createRoute (moodName: String): String = "mood/$moodName"
     }
 
     data object OnlinePlaylist : Screen("online_playlist/{browseId}", "Daftar Putar Online") {
         fun createRoute(browseId: String): String = "online_playlist/$browseId"
     }
+
+    data object LaguDiHP : Screen("lagu_di_hp", "Lagu di HP")
+    data object DaftarPutarList : Screen("daftar_putar_list", "Daftar putar")
+    data object LaguDisukai : Screen("lagu_disukai", "Lagu disukai")
+    data object RiwayatPutar : Screen("riwayat_putar", "Riwayat")
 }

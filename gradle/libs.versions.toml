@@ -15,6 +15,7 @@ media3 = "1.5.1"
 room = "2.7.0"
 datastore = "1.1.2"
 coil = "2.7.0"
+palette = "1.0.0"
 backdrop = "2.0.0"
 
 [libraries]
@@ -57,6 +58,9 @@ androidx-datastore-preferences = { group = "androidx.datastore", name = "datasto
 
 # Coil
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+
+# Palette
+androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", version.ref = "palette" }
 
 # Backdrop – liquid glass / blur effect (Kyant0/AndroidLiquidGlass)
 # Source: https://github.com/Kyant0/AndroidLiquidGlass & https://kyant.gitbook.io/backdrop/

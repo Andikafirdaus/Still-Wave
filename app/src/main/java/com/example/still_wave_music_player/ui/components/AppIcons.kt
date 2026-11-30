@@ -2,7 +2,10 @@ package com.example.still_wave_music_player.ui.components
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
@@ -11,6 +14,105 @@ import androidx.compose.ui.unit.dp
  * Dibuat secara mandiri tanpa membutuhkan dependensi material-icons tambahan.
  */
 object AppIcons {
+
+    /**
+     * Ikon rumah khas BitChord: Siluet solid dengan rounded corners (stroke 1.7f round join).
+     */
+    val BitChordHome: ImageVector by lazy {
+        val stroke = SolidColor(Color.White)
+        ImageVector.Builder(
+            name = "bc_home",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = stroke,
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 4.05f)
+                lineTo(19.75f, 11.35f)
+                lineTo(19.75f, 19.65f)
+                lineTo(14.95f, 19.65f)
+                lineTo(14.95f, 15.6f)
+                lineTo(9.05f, 15.6f)
+                lineTo(9.05f, 19.65f)
+                lineTo(4.25f, 19.65f)
+                lineTo(4.25f, 11.35f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon Pustaka Cupertino ala BitChord (stack kartu solid).
+     */
+    val BitChordLibrary: ImageVector by lazy {
+        val stroke = SolidColor(Color.White)
+        ImageVector.Builder(
+            name = "bc_tab_library",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 512f,
+            viewportHeight = 512f,
+        ).addPath(
+            pathData = addPathNodes(
+                "M154 27.24Q156 0.24 185 0.24H322Q352 0.24 353 27.24Z" +
+                    "M116 87.24Q121 56.24 150 56.24H356Q385 56.24 390 87.24Z" +
+                    "M133 500.24Q66 500.24 66 434.24V187.24Q66 121.24 133 121.24H378Q446 121.24 446 187.24V434.24Q446 500.24 385 500.24Z"
+            ),
+            fill = stroke
+        ).build()
+    }
+
+    /**
+     * Ikon Cari Cupertino ala BitChord (lensa tebal & handle).
+     */
+    val BitChordSearch: ImageVector by lazy {
+        val stroke = SolidColor(Color.White)
+        ImageVector.Builder(
+            name = "bc_tab_search",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 512f,
+            viewportHeight = 512f,
+        ).addPath(
+            pathData = addPathNodes(
+                "M219 374.24Q151 374.24 102.5 325.74Q54 277.24 54 209.24Q54 141.24 102.5 92.74Q151 44.24 219 44.24Q287 44.24 335.5 92.74Q384 141.24 384 209.24Q384 264.24 350 309.24L451 410.24Q458 417.24 458 427.24Q458 438.24 451 445.24Q444 452.24 434 452.24Q423 452.24 416 445.24L315 343.24Q271 374.24 219 374.24Z" +
+                    "M128 300.24Q166 338.24 219 338.24Q272 338.24 310 300.24Q348 262.24 348 209.24Q348 156.24 310 118.24Q272 80.24 219 80.24Q166 80.24 128 118.24Q90 156.24 90 209.24Q90 262.24 128 300.24Z"
+            ),
+            fill = stroke
+        ).build()
+    }
+
+    /**
+     * Ikon Bersama / Radio ala BitChord (gelombang siaran tebal round).
+     */
+    val BitChordTogether: ImageVector by lazy {
+        val stroke = SolidColor(Color.White)
+        ImageVector.Builder(
+            name = "bc_tab_radio",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = addPathNodes(
+                "M0,12C0,14.94 1.09,17.67 3.02,19.7C3.4,20.11 3.98,20.1 4.31,19.71C4.64,19.36 4.58,18.84 4.21,18.44C2.6,16.75 1.73,14.48 1.73,12C1.73,9.52 2.6,7.25 4.21,5.56C4.58,5.16 4.64,4.64 4.31,4.28C3.98,3.9 3.4,3.89 3.02,4.3C1.09,6.34 0,9.06 0,12Z" +
+                    "M3.26,12C3.26,14.1 4,16.08 5.35,17.55C5.74,17.98 6.34,17.99 6.68,17.59C7.01,17.22 6.94,16.73 6.56,16.31C5.53,15.14 4.98,13.65 4.98,12C4.98,10.36 5.53,8.86 6.56,7.69C6.94,7.27 7.01,6.79 6.68,6.41C6.34,6.01 5.74,6.01 5.35,6.45C4,7.92 3.26,9.9 3.26,12Z" +
+                    "M6.51,12C6.51,13.19 6.91,14.33 7.62,15.24C7.98,15.71 8.62,15.72 8.98,15.32C9.31,14.96 9.21,14.51 8.88,14.04C8.46,13.48 8.24,12.79 8.24,12C8.24,11.21 8.46,10.52 8.88,9.96C9.21,9.49 9.31,9.04 8.98,8.68C8.62,8.28 7.98,8.29 7.62,8.76C6.91,9.66 6.51,10.81 6.51,12Z" +
+                    "M17.49,12C17.49,10.81 17.09,9.66 16.38,8.76C16.02,8.29 15.38,8.28 15.02,8.68C14.69,9.04 14.78,9.49 15.12,9.96C15.54,10.52 15.76,11.21 15.76,12C15.76,12.79 15.54,13.48 15.12,14.04C14.78,14.51 14.69,14.96 15.02,15.32C15.38,15.72 16.02,15.71 16.38,15.24C17.09,14.33 17.49,13.19 17.49,12Z" +
+                    "M20.74,12C20.74,9.9 20,7.92 18.65,6.45C18.26,6.01 17.66,6.01 17.32,6.41C16.98,6.79 17.05,7.27 17.43,7.69C18.47,8.86 19.02,10.36 19.02,12C19.02,13.65 18.47,15.14 17.43,16.31C17.05,16.73 16.98,17.22 17.32,17.59C17.66,17.99 18.26,17.98 18.65,17.55C20,16.08 20.74,14.1 20.74,12Z" +
+                    "M24,12C24,9.06 22.91,6.34 20.98,4.3C20.6,3.89 20.02,3.9 19.69,4.28C19.36,4.64 19.41,5.16 19.79,5.56C21.39,7.25 22.27,9.52 22.27,12C22.27,14.48 21.39,16.75 19.79,18.44C19.41,18.84 19.36,19.36 19.69,19.71C20.02,20.1 20.6,20.11 20.98,19.7C22.91,17.67 24,14.94 24,12Z" +
+                    "M10.24,12.02C10.24,12.96 11.06,13.75 12.02,13.75C12.97,13.75 13.76,12.96 13.76,12C13.76,11.03 12.99,10.23 12.02,10.23C11.04,10.23 10.24,11.05 10.24,12.02Z"
+            ),
+            fill = stroke
+        ).build()
+    }
 
     /**
      * Ikon rumah untuk tab Beranda.
@@ -207,6 +309,73 @@ object AppIcons {
                 curveTo(10f, 19.1f, 10.9f, 20f, 12f, 20f)
                 curveTo(13.1f, 20f, 14f, 19.1f, 14f, 18f)
                 curveTo(14f, 16.9f, 13.1f, 16f, 12f, 16f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon pengeras suara kecil (volume rendah).
+     */
+    val VolumeDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeDown",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(5f, 9f)
+                lineTo(8f, 9f)
+                lineTo(12f, 5f)
+                lineTo(12f, 19f)
+                lineTo(8f, 15f)
+                lineTo(5f, 15f)
+                close()
+                moveTo(15f, 8.5f)
+                curveTo(16.2f, 9.4f, 17f, 10.6f, 17f, 12f)
+                curveTo(17f, 13.4f, 16.2f, 14.6f, 15f, 15.5f)
+                lineTo(15.9f, 16.7f)
+                curveTo(17.4f, 15.5f, 18.4f, 13.9f, 18.4f, 12f)
+                curveTo(18.4f, 10.1f, 17.4f, 8.5f, 15.9f, 7.3f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon pengeras suara dengan gelombang penuh (volume tinggi).
+     */
+    val VolumeUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(3f, 9f)
+                lineTo(7f, 9f)
+                lineTo(12f, 4f)
+                lineTo(12f, 20f)
+                lineTo(7f, 15f)
+                lineTo(3f, 15f)
+                close()
+                moveTo(15f, 8f)
+                curveTo(16.7f, 9.1f, 18f, 10.4f, 18f, 12f)
+                curveTo(18f, 13.6f, 16.7f, 14.9f, 15f, 16f)
+                lineTo(15.9f, 17.2f)
+                curveTo(18.1f, 15.9f, 19.6f, 14.1f, 19.6f, 12f)
+                curveTo(19.6f, 9.9f, 18.1f, 8.1f, 15.9f, 6.8f)
+                close()
+                moveTo(15f, 4.6f)
+                curveTo(18.4f, 6.2f, 21f, 8.8f, 21f, 12f)
+                curveTo(21f, 15.2f, 18.4f, 17.8f, 15f, 19.4f)
+                lineTo(15.9f, 20.6f)
+                curveTo(19.9f, 18.8f, 23f, 15.7f, 23f, 12f)
+                curveTo(23f, 8.3f, 19.9f, 5.2f, 15.9f, 3.4f)
                 close()
             }
         }.build()
@@ -1079,6 +1248,102 @@ object AppIcons {
                 verticalLineTo(17.72f)
                 curveTo(16.28f, 17.23f, 19f, 14.41f, 19f, 11f)
                 horizontalLineTo(17.3f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon panah kanan (ChevronRight) untuk navigasi menu.
+     */
+    val ChevronRight: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ChevronRight",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(10f, 6f)
+                lineTo(8.59f, 7.41f)
+                lineTo(13.17f, 12f)
+                lineTo(8.59f, 16.59f)
+                lineTo(10f, 18f)
+                lineTo(16f, 12f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon panah bawah (ChevronDown) untuk toggle "Lihat selengkapnya".
+     */
+    val ChevronDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ChevronDown",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 16.59f)
+                lineTo(8.59f, 13.17f)
+                lineTo(10f, 11.76f)
+                lineTo(12f, 13.76f)
+                lineTo(14f, 11.76f)
+                lineTo(15.41f, 13.17f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon panah atas (ChevronUp) untuk toggle "Sembunyikan".
+     */
+    val ChevronUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ChevronUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 10.41f)
+                lineTo(15.41f, 13.83f)
+                lineTo(14f, 15.24f)
+                lineTo(12f, 13.24f)
+                lineTo(10f, 15.24f)
+                lineTo(8.59f, 13.83f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Ikon musik note untuk lagu.
+     */
+    val MusicNote: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MusicNote",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 3f)
+                verticalLineTo(13.55f)
+                curveTo(11.41f, 13.21f, 10.73f, 13f, 10f, 13f)
+                curveTo(7.79f, 13f, 6f, 14.79f, 6f, 17f)
+                curveTo(6f, 19.21f, 7.79f, 21f, 10f, 21f)
+                curveTo(12.21f, 21f, 14f, 19.21f, 14f, 17f)
+                verticalLineTo(7f)
+                horizontalLineTo(18f)
+                verticalLineTo(3f)
+                horizontalLineTo(12f)
                 close()
             }
         }.build()

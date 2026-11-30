@@ -1,7 +1,9 @@
 package com.example.still_wave_music_player.playback
 
+import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Build
 import android.net.Uri
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -23,6 +25,8 @@ import com.example.still_wave_music_player.MainActivity
 import com.example.still_wave_music_player.data.remote.YouTubeStreamResolver
 import com.example.still_wave_music_player.data.repository.SettingsRepository
 import com.example.still_wave_music_player.together.ListenTogetherManager
+import com.example.still_wave_music_player.utils.DevicePerformance
+import com.example.still_wave_music_player.utils.DevicePerformanceProfile
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -50,10 +54,26 @@ class MusicService : MediaSessionService() {
     private var crossfadeJob: Job? = null
     private var isFadingOut = false
     private var isFadingIn = false
+    private var isAutoMixBlending = false
+    private var transitionController: TransitionPlayerController? = null
+    private var transitionMediaId: String? = null
     private lateinit var settingsRepository: SettingsRepository
+    private lateinit var performanceProfile: DevicePerformanceProfile
 
     override fun onCreate() {
         settingsRepository = SettingsRepository.getInstance(this)
+        performanceProfile = DevicePerformance.detect(this)
+        val activityManager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager
+        val memoryInfo = ActivityManager.MemoryInfo().also { activityManager?.getMemoryInfo(it) }
+        val totalRamGb = memoryInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
+        val cpuCores = Runtime.getRuntime().availableProcessors()
+        Log.d(
+            "MusikPlayer",
+            "profil perangkat Auto Mix=$performanceProfile " +
+                    "ram=${"%.1f".format(totalRamGb)}GB " +
+                    "core=$cpuCores " +
+                    "android=${Build.VERSION.SDK_INT}"
+        )
         super.onCreate()
         YouTubeStreamResolver.clearCache()
 
@@ -121,6 +141,23 @@ class MusicService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
+        transitionController = TransitionPlayerController(
+            playerFactory = {
+                ExoPlayer.Builder(this)
+                    .setMediaSourceFactory(mediaSourceFactory)
+                    .setAudioAttributes(audioAttributes, false)
+                    .setHandleAudioBecomingNoisy(true)
+                    .setWakeMode(C.WAKE_MODE_LOCAL)
+                    .build()
+                    .also { it.skipSilenceEnabled = false }
+            },
+            scope = serviceScope
+        )
+
+        // Skip silence dimatikan agar tidak mengganggu transisi Auto Mix.
+        player.skipSilenceEnabled = false
+        Log.d("MusikPlayer", "autoMix=${settingsRepository.autoMixEnabled.value} skipSilence=false")
+
         ListenTogetherManager.attachPlayer(this, player)
 
         // TAMBAHAN BARU: Hubungkan player ke SleepTimerManager
@@ -134,6 +171,10 @@ class MusicService : MediaSessionService() {
                 if (mediaId != null && mediaId != lastRetriedVideoId) {
                     lastRetriedVideoId = null
                     retryCountForCurrentVideo = 0
+                }
+
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                    cancelAutoMixBlend(player, "pengguna ${if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) "seek" else "skip"}")
                 }
 
                 // Crossfade: fade in volume lagu baru (jika sedang dalam sesi crossfade)
@@ -158,6 +199,14 @@ class MusicService : MediaSessionService() {
                     startCrossfadeMonitor(player)
                 } else {
                     crossfadeJob?.cancel()
+                    quietStopTransition()
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) {
+                    crossfadeJob?.cancel()
+                    quietStopTransition()
                 }
             }
 
@@ -218,6 +267,7 @@ class MusicService : MediaSessionService() {
                 isFadingOut = false
                 isFadingIn = false
                 crossfadeJob?.cancel()
+                cancelAutoMixBlend(player, "error playback")
                 player.volume = 1f
 
                 // Jika gagal lagi atau error lain: lompat ke lagu berikutnya atau hentikan
@@ -305,6 +355,9 @@ class MusicService : MediaSessionService() {
     override fun onDestroy() {
         prefetchJob?.cancel()
         crossfadeJob?.cancel()
+        transitionController?.cancel()
+        transitionController = null
+        transitionMediaId = null
 
         // TAMBAHAN BARU: Putuskan koneksi timer saat service mati
         SleepTimerManager.detachPlayer()
@@ -326,27 +379,43 @@ class MusicService : MediaSessionService() {
      */
     private fun scheduleNextTrackPrefetch(player: ExoPlayer) {
         prefetchJob?.cancel()
-        val nextIndex = player.currentMediaItemIndex + 1
-        if (nextIndex >= player.mediaItemCount) return
+        val currentIndex = player.currentMediaItemIndex
+        val lookAhead = when {
+            !settingsRepository.autoMixEnabled.value -> 1
+            performanceProfile == DevicePerformanceProfile.PENUH -> 2
+            else -> 1
+        }
+        val nextIndexes = (1..lookAhead)
+            .map { currentIndex + it }
+            .filter { it < player.mediaItemCount }
 
-        val nextItem = player.getMediaItemAt(nextIndex)
-        val nextUri = nextItem.requestMetadata.mediaUri ?: nextItem.localConfiguration?.uri
-        if (nextUri?.scheme != "ytm") return
+        if (nextIndexes.isEmpty()) return
 
-        val nextVideoId = nextUri.host?.takeIf { it.isNotBlank() }
-            ?: nextUri.path?.trimStart('/')?.takeIf { it.isNotBlank() }
-            ?: return
+        val videoIds = nextIndexes.mapNotNull { index ->
+            val item = player.getMediaItemAt(index)
+            val uri = item.requestMetadata.mediaUri ?: item.localConfiguration?.uri
+            if (uri?.scheme != "ytm") return@mapNotNull null
+            uri.host?.takeIf { it.isNotBlank() }
+                ?: uri.path?.trimStart('/')?.takeIf { it.isNotBlank() }
+        }.distinct()
 
-        // Jangan prefetch jika sudah ada cache valid
-        if (YouTubeStreamResolver.getCached(nextVideoId) != null) return
+        if (videoIds.isEmpty()) return
+
+        if (settingsRepository.autoMixEnabled.value) {
+            Log.d("MusikPlayer", "autoMix prefetch ${videoIds.size} lagu berikutnya")
+        }
 
         prefetchJob = serviceScope.launch(Dispatchers.IO) {
-            try {
-                Log.d("MusikPlayer", "prefetch mulai videoId=$nextVideoId")
-                YouTubeStreamResolver.resolve(nextVideoId)
-                Log.d("MusikPlayer", "prefetch selesai videoId=$nextVideoId")
-            } catch (e: Exception) {
-                Log.w("MusikPlayer", "prefetch gagal videoId=$nextVideoId: ${e.message}")
+            for (videoId in videoIds) {
+                if (!isActive) break
+                if (YouTubeStreamResolver.getCached(videoId) != null) continue
+                try {
+                    Log.d("MusikPlayer", "prefetch mulai")
+                    YouTubeStreamResolver.resolve(videoId)
+                    Log.d("MusikPlayer", "prefetch selesai")
+                } catch (e: Exception) {
+                    Log.w("MusikPlayer", "prefetch gagal: ${e.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -360,14 +429,24 @@ class MusicService : MediaSessionService() {
      */
     private fun startCrossfadeMonitor(player: ExoPlayer) {
         crossfadeJob?.cancel()
-        val crossfadeSec = settingsRepository.crossfadeSeconds.value
+        player.skipSilenceEnabled = false
+        val configuredCrossfade = settingsRepository.crossfadeSeconds.value
+        val crossfadeSec = AutoMixTransitionPolicy.crossfadeSeconds(
+            configuredSeconds = configuredCrossfade,
+            autoMixEnabled = settingsRepository.autoMixEnabled.value,
+            profile = performanceProfile
+        )
         if (crossfadeSec <= 0 || ListenTogetherManager.isConnected()) return
+
+        if (settingsRepository.autoMixEnabled.value && performanceProfile != DevicePerformanceProfile.PENUH) {
+            Log.d("MusikPlayer", "autoMix fallback single-player profil=$performanceProfile")
+        }
 
         crossfadeJob = serviceScope.launch {
             while (isActive) {
                 delay(200L)
                 if (!player.isPlaying) continue
-                if (isFadingOut || isFadingIn) continue
+                if (isFadingOut || isFadingIn || isAutoMixBlending) continue
 
                 val duration = player.duration
                 val position = player.currentPosition
@@ -376,7 +455,14 @@ class MusicService : MediaSessionService() {
                 val remaining = duration - position
                 val crossfadeMs = crossfadeSec * 1000L
 
-                // Hanya fade-out jika ada lagu berikutnya
+                if (settingsRepository.autoMixEnabled.value &&
+                    performanceProfile == DevicePerformanceProfile.PENUH &&
+                    player.hasNextMediaItem()
+                ) {
+                    prepareAutoMixStandby(player, remaining, crossfadeMs)
+                    if (isAutoMixBlending) continue
+                }
+
                 if (remaining in 1L..crossfadeMs && player.hasNextMediaItem()) {
                     Log.d("MusikPlayer", "crossfade: mulai fade-out sisa=${remaining}ms crossfade=${crossfadeMs}ms")
                     startFadeOut(player, durationMs = remaining)
@@ -384,6 +470,187 @@ class MusicService : MediaSessionService() {
                 }
             }
         }
+    }
+
+    private fun prepareAutoMixStandby(player: ExoPlayer, remainingMs: Long, crossfadeMs: Long) {
+        if (remainingMs > 15_000L) return
+        val nextIndex = player.currentMediaItemIndex + 1
+        if (nextIndex >= player.mediaItemCount) return
+
+        val nextItem = player.getMediaItemAt(nextIndex)
+        val nextUri = nextItem.requestMetadata.mediaUri ?: nextItem.localConfiguration?.uri
+        val currentUri = player.currentMediaItem?.requestMetadata?.mediaUri
+            ?: player.currentMediaItem?.localConfiguration?.uri
+        val nextIsOnline = nextUri?.scheme == "ytm"
+        val currentIsOnline = currentUri?.scheme == "ytm"
+
+        val eligible = AutoMixTransitionPolicy.canUseOverlap(
+            autoMixEnabled = settingsRepository.autoMixEnabled.value,
+            profile = performanceProfile,
+            currentIsOnline = currentIsOnline,
+            nextIsOnline = nextIsOnline,
+            listeningTogether = ListenTogetherManager.isConnected(),
+            repeatOne = player.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE
+        )
+        if (!eligible) return
+
+        val isAlreadyPreparing = transitionMediaId == nextItem.mediaId
+
+        // Log evaluasi setiap ~1 detik saat sisa <= 15 detik agar tidak banjir.
+        if (!isAlreadyPreparing && remainingMs <= 15_000L && remainingMs % 1_000L < 200L) {
+            val controller = transitionController
+            Log.d(
+                "MusikPlayer",
+                "AUTOMIX cek: sisa=${remainingMs}ms " +
+                    "ready=${controller?.isReady == true} " +
+                    "state=${controller?.playbackState} " +
+                    "crossfadeMs=${crossfadeMs}"
+            )
+        }
+
+        // Jika deck untuk lagu ini belum disiapkan, siapkan sekarang.
+        if (!isAlreadyPreparing) {
+            transitionMediaId = nextItem.mediaId
+            val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+            transitionController?.prepare(
+                items = items,
+                startIndex = nextIndex,
+                onReady = {
+                    Log.d("MusikPlayer", "AUTOMIX standby siap")
+                },
+                onFailure = {
+                    transitionMediaId = null
+                    Log.d("MusikPlayer", "AUTOMIX batal: standby tidak siap")
+                }
+            )
+        }
+
+        // Cek mulai blend: berdiri di monitor loop agar dievaluasi ulang
+        // setiap putar (setiap 200ms) sampai deck benar-benar READY.
+        val controller = transitionController
+        if (controller != null &&
+            remainingMs <= 8_000L &&
+            controller.isReady &&
+            !isAutoMixBlending
+        ) {
+            startAutoMixBlend(player, remainingMs)
+        }
+    }
+
+    private fun startAutoMixBlend(player: ExoPlayer, remainingMs: Long) {
+        val controller = transitionController ?: return
+        if (!controller.isReady) return
+        if (isFadingOut || isFadingIn || isAutoMixBlending) return
+
+        isAutoMixBlending = true
+        isFadingOut = false
+        isFadingIn = false
+        val blendMs = 6_000L.coerceAtMost(remainingMs.coerceAtLeast(1_000L))
+        Log.d("MusikPlayer", "AUTOMIX blend mulai sisa=${remainingMs}ms blend=${blendMs}ms")
+
+        val steps = 24
+        val stepMs = (blendMs / steps).coerceAtLeast(10L)
+        val startVolume = player.volume
+        val transitionIndex = controller.currentMediaItemIndex()
+
+        controller.playFromZero()
+        crossfadeJob = serviceScope.launch {
+            for (step in 1..steps) {
+                if (!isActive || !isAutoMixBlending) return@launch
+                val progress = step.toFloat() / steps
+                val angle = progress * (Math.PI / 2.0)
+                player.volume = (startVolume * kotlin.math.cos(angle).toFloat()).coerceIn(0f, 1f)
+                controller.setVolume(kotlin.math.sin(angle).toFloat())
+                delay(stepMs)
+            }
+            if (!isActive || !isAutoMixBlending) return@launch
+            completeAutoMixBlend(player, transitionIndex)
+        }
+    }
+
+    private fun completeAutoMixBlend(player: ExoPlayer, transitionIndex: Int) {
+        if (!isAutoMixBlending) return
+        isAutoMixBlending = false
+        val controller = transitionController ?: return
+        Log.d("MusikPlayer", "AUTOMIX blend selesai")
+
+        // Ambil posisi lagu B pada deck transisi agar player utama bisa
+        // meneruskan dari titik yang sama, lalu hentikan deck transisi
+        // SEGERA (sebelum menunggu READY player utama) supaya lagu B tidak
+        // terdengar dua kali.
+        val handoffPosition = controller.currentPosition().coerceAtLeast(0L)
+        controller.setVolume(0f)
+        controller.pause()
+        controller.stop()
+        transitionMediaId = null
+        Log.d(
+            "MusikPlayer",
+            "AUTOMIX selesai: transition dihentikan state=${controller.playbackState} handoffPos=${handoffPosition}ms"
+        )
+
+        player.volume = 0f
+        serviceScope.launch {
+            try {
+                if (transitionIndex in 0 until player.mediaItemCount) {
+                    player.seekTo(transitionIndex, handoffPosition)
+                }
+                player.prepare()
+                for (i in 0 until 100) {
+                    if (!isActive) return@launch
+                    if (player.playbackState == androidx.media3.common.Player.STATE_READY) break
+                    delay(50)
+                }
+                if (!isActive) return@launch
+                player.volume = 1f
+                player.play()
+                Log.d("MusikPlayer", "AUTOMIX selesai: player utama lanjut posisi=${player.currentPosition}ms")
+            } catch (e: Exception) {
+                player.volume = 1f
+                player.play()
+                Log.d("MusikPlayer", "AUTOMIX selesai: player utama lanjut (fallback) posisi=${player.currentPosition}ms")
+            }
+        }
+    }
+
+    private fun cancelAutoMixBlend(player: ExoPlayer, reason: String) {
+        if (!isAutoMixBlending) {
+            transitionController?.let {
+                if (it.lastPrepareError != null) {
+                    Log.d("MusikPlayer", "AUTOMIX batal: $reason")
+                    transitionMediaId = null
+                    it.cancel()
+                }
+            }
+            return
+        }
+        isAutoMixBlending = false
+        isFadingOut = false
+        isFadingIn = false
+        crossfadeJob?.cancel()
+        val controller = transitionController
+        controller?.setVolume(0f)
+        controller?.stop()
+        player.volume = 1f
+        Log.d("MusikPlayer", "AUTOMIX batal: $reason")
+    }
+
+    /**
+     * Hentikan deck transisi secara diam-dam jika masih aktif, tanpa mengubah
+     * player utama. Dipakai saat player utama dijeda/dihentikan agar tidak ada
+     * audio dobel dari deck kedua.
+     */
+    private fun quietStopTransition() {
+        val controller = transitionController ?: return
+        if (controller.playbackState == androidx.media3.common.Player.STATE_IDLE) return
+        isAutoMixBlending = false
+        isFadingOut = false
+        isFadingIn = false
+        crossfadeJob?.cancel()
+        controller.setVolume(0f)
+        controller.pause()
+        controller.stop()
+        transitionMediaId = null
+        Log.d("MusikPlayer", "AUTOMIX: transition dihentikan bersama player utama")
     }
 
     /**
@@ -398,7 +665,10 @@ class MusicService : MediaSessionService() {
             val startVol = player.volume
             for (i in 1..steps) {
                 if (!isActive || !isFadingOut) break
-                player.volume = (startVol * (1f - i.toFloat() / steps)).coerceIn(0f, 1f)
+                // Equal-power curve: menjaga energi terasa lebih konstan daripada fade linear.
+                val progress = i.toFloat() / steps
+                player.volume = (startVol * kotlin.math.cos(progress * (Math.PI / 2.0)).toFloat())
+                    .coerceIn(0f, 1f)
                 delay(stepMs)
             }
             if (isFadingOut) {
@@ -427,7 +697,10 @@ class MusicService : MediaSessionService() {
             val stepMs = (durationMs / steps).coerceAtLeast(10L)
             for (i in 1..steps) {
                 if (!isActive || !isFadingIn) break
-                player.volume = (i.toFloat() / steps).coerceIn(0f, 1f)
+                // Kurva equal-power pasangan untuk masuknya lagu berikutnya.
+                val progress = i.toFloat() / steps
+                player.volume = kotlin.math.sin(progress * (Math.PI / 2.0)).toFloat()
+                    .coerceIn(0f, 1f)
                 delay(stepMs)
             }
             player.volume = 1f

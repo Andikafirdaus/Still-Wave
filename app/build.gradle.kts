@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.still_wave_music_player"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -91,6 +91,9 @@ dependencies {
 
     // Coil
     implementation(libs.coil.compose)
+
+    // Palette
+    implementation(libs.androidx.palette.ktx)
 
     // Backdrop – liquid glass / blur (Kyant0/AndroidLiquidGlass, Apache 2.0)
     implementation(libs.kyant0.backdrop)

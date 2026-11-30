@@ -10,6 +10,15 @@ data class ArtistSearchResult(
 )
 
 /**
+ * Artis serupa yang direkomendasikan di halaman artis.
+ */
+data class SimilarArtist(
+    val browseId: String,
+    val name: String,
+    val thumbnailUrl: String? = null
+)
+
+/**
  * Data hasil pencarian album YouTube Music.
  */
 data class AlbumSearchResult(
@@ -41,9 +50,29 @@ data class ArtistDetails(
     val name: String,
     val thumbnailUrl: String? = null,
     val listeners: String? = null,
+    /** Artwork hero/logo dari Apple Music, fallback Deezer bila Apple gagal. */
+    val heroImageUrl: String? = null,
+    val logoImageUrl: String? = null,
+    val artworkSource: String? = null,
+    val artworkBackgroundColor: String? = null,
+    val artworkKeyColor: String? = null,
     val topSongs: List<Song> = emptyList(),
     val albums: List<AlbumSearchResult> = emptyList(),
-    val singles: List<AlbumSearchResult> = emptyList()
+    val singles: List<AlbumSearchResult> = emptyList(),
+    /** BrowseId playlist lengkap semua lagu artis (dari tombol "Lihat semua" di shelf lagu). */
+    val allSongsBrowseId: String? = null,
+    /** Parameter tambahan untuk browse playlist semua lagu artis. */
+    val allSongsParams: String? = null,
+    /** BrowseId discography untuk semua album artis. */
+    val albumsBrowseId: String? = null,
+    val albumsParams: String? = null,
+    /** BrowseId discography untuk semua single & EP artis. */
+    val singlesBrowseId: String? = null,
+    val singlesParams: String? = null,
+    /** Deskripsi / bio artis dari musicDescriptionShelfRenderer. */
+    val description: String? = null,
+    /** Daftar artis serupa yang direkomendasikan. */
+    val similarArtists: List<SimilarArtist> = emptyList()
 )
 
 /**
