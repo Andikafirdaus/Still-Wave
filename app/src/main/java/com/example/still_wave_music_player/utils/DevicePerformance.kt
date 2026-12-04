@@ -29,4 +29,17 @@ object DevicePerformance {
             else -> DevicePerformanceProfile.STANDAR
         }
     }
+
+    /**
+     * Syarat minimum untuk blend dua pemutar pada mode Otomatis:
+     * bukan perangkat low-RAM dan RAM total minimal 3 GB.
+     */
+    fun basicBlendRequirementsMet(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mem = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        val totalRamGb = mem.totalMem / (1024.0 * 1024.0 * 1024.0)
+        val lowRam = am?.isLowRamDevice == true
+        return !lowRam && totalRamGb >= 3.0
+    }
 }

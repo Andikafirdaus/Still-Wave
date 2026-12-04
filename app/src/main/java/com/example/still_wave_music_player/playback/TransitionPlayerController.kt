@@ -19,9 +19,22 @@ class TransitionPlayerController(
 ) {
     private var prepareJob: Job? = null
     private var deck: ExoPlayer? = null
+    private var deckErrorListenerAttached = false
+    private var pendingOnFailure: (() -> Unit)? = null
 
     var lastPrepareError: PlaybackException? = null
         private set
+
+    /** Exposed hanya untuk operasi tukar peran (role-swap) di MusicService. */
+    val player: ExoPlayer?
+        get() = deck
+
+    private val deckErrorListener = object : androidx.media3.common.Player.Listener {
+        override fun onPlayerError(error: PlaybackException) {
+            lastPrepareError = error
+            pendingOnFailure?.invoke()
+        }
+    }
 
     val isReady: Boolean
         get() = deck?.playbackState == androidx.media3.common.Player.STATE_READY
@@ -29,38 +42,67 @@ class TransitionPlayerController(
     val playbackState: Int
         get() = deck?.playbackState ?: androidx.media3.common.Player.STATE_IDLE
 
+    /**
+     * Jadikan [deck] sebagai player baru tanpa membuat instance baru.
+     * Deck lama sudah berhenti dan direset jadi siap pakai untuk transisi berikutnya.
+     */
+    fun adoptAsActive(): ExoPlayer? {
+        val d = deck ?: return null
+        lastPrepareError = null
+        prepareJob = null
+        return d
+    }
+
+    /**
+     * Kembalikan controller ini ke sebuah ExoPlayer yang lama menjadi aktif
+     * dan kini berperan sebagai deck standby. ExoPlayer lama tidak di-release
+     * supaya dapat dipakai kembali pada transisi berikutnya.
+     */
+    fun adoptAsStandby(exo: ExoPlayer) {
+        prepareJob?.cancel()
+        prepareJob = null
+        lastPrepareError = null
+        deck = exo
+    }
+
     fun prepare(
         items: List<MediaItem>,
         startIndex: Int,
         onReady: () -> Unit = {},
         onFailure: () -> Unit = {}
     ) {
-        cancel()
+        prepareJob?.cancel()
+        prepareJob = null
         lastPrepareError = null
-        val nextDeck = runCatching { playerFactory() }.getOrElse {
+        pendingOnFailure = onFailure
+
+        // Reuse ExoPlayer yang sudah ada (hasil tukar peran) agar tidak membuat
+        // instance baru setiap transisi. Instance baru hanya dibuat sekali,
+        // ketika deck belum tersedia.
+        val target: ExoPlayer = deck ?: runCatching { playerFactory() }.getOrElse {
             onFailure()
             return
+        }.also {
+            it.volume = 0f
+            deck = it
         }
-        deck = nextDeck
-        nextDeck.addListener(object : androidx.media3.common.Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                lastPrepareError = error
-                scope.launch {
-                    onFailure()
-                }
-            }
-        })
-        nextDeck.volume = 0f
-        nextDeck.setMediaItems(items, startIndex, 0L)
-        nextDeck.prepare()
+        // Pasang listener error satu kali per instance agar URL kedaluwarsa/error
+        // pemutar kedua sebelum blend bisa dilaporkan (aturan 5).
+        if (!deckErrorListenerAttached) {
+            target.addListener(deckErrorListener)
+            deckErrorListenerAttached = true
+        }
+        target.stop()
+        target.setMediaItems(items, startIndex, 0L)
+        target.prepare()
         prepareJob = scope.launch {
             repeat(120) {
                 if (!isActive) return@launch
-                if (nextDeck.playbackState == androidx.media3.common.Player.STATE_READY) {
+                if (target.playbackState == androidx.media3.common.Player.STATE_READY) {
                     onReady()
                     return@launch
                 }
-                if (nextDeck.playbackState == androidx.media3.common.Player.STATE_IDLE) {
+                if (target.playbackState == androidx.media3.common.Player.STATE_IDLE) {
                     delay(50)
                 } else {
                     delay(100)

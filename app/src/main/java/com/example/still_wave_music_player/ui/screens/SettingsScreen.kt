@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.still_wave_music_player.R
 import com.example.still_wave_music_player.data.repository.LyricsRepository
+import com.example.still_wave_music_player.data.repository.AutoMixMode
 import com.example.still_wave_music_player.data.repository.SearchHistoryRepository
 import com.example.still_wave_music_player.playback.SleepTimerState
 import com.example.still_wave_music_player.together.TogetherPreferences
@@ -73,6 +74,7 @@ import com.example.still_wave_music_player.ui.theme.SurfaceHigh
 import com.example.still_wave_music_player.ui.theme.TextMuted
 import com.example.still_wave_music_player.ui.theme.TextPrimary
 import com.example.still_wave_music_player.ui.theme.TextSecondary
+import com.example.still_wave_music_player.utils.DevicePerformance
 import com.example.still_wave_music_player.utils.UpdateHelper
 import com.example.still_wave_music_player.utils.formatDurasi
 import com.example.still_wave_music_player.viewmodels.PlayerViewModel
@@ -85,10 +87,10 @@ import java.io.File
 fun SettingsScreen(
     isAutoRadioEnabled: Boolean,
     onAutoRadioChanged: (Boolean) -> Unit,
-    crossfadeSeconds: Int,
-    onCrossfadeChanged: (Int) -> Unit,
     autoMixEnabled: Boolean,
     onAutoMixChanged: (Boolean) -> Unit,
+    autoMixMode: AutoMixMode,
+    onAutoMixModeChanged: (AutoMixMode) -> Unit,
     isLyricsEnabled: Boolean,
     onLyricsEnabledChanged: (Boolean) -> Unit,
     animationsEnabled: Boolean,
@@ -107,6 +109,8 @@ fun SettingsScreen(
     val togetherPrefs = remember(context) { TogetherPreferences(context) }
     var nickname by remember { mutableStateOf(togetherPrefs.nickname) }
     val searchHistoryRepo = remember(context) { SearchHistoryRepository.getInstance(context) }
+    // Kemampuan dasar perangkat menentukan apakah mode Otomatis memakai blend.
+    val basicBlendOk = remember(context) { DevicePerformance.basicBlendRequirementsMet(context) }
     val liquidGlassEnabled by playerViewModel.liquidGlassEnabled.collectAsStateWithLifecycle()
     val equalizerPreset by playerViewModel.equalizerPreset.collectAsStateWithLifecycle()
 
@@ -184,67 +188,78 @@ fun SettingsScreen(
             SettingsDivider()
             SettingsSwitchRow(
                 title = "Auto Mix",
-                subtitle = "Transisi lagu otomatis dengan crossfade yang lebih halus",
+                subtitle = "Dua lagu saling menyatu saat berganti, dengan transisi halus",
                 checked = autoMixEnabled,
                 onCheckedChange = onAutoMixChanged
             )
-            SettingsDivider()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
-                Text(
-                    text = "Crossfade antar lagu",
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextPrimary
-                    )
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (crossfadeSeconds == 0) {
-                        "Perpindahan lagu langsung tanpa efek"
-                    } else {
-                        "Fade-out ${crossfadeSeconds} detik lalu fade-in lagu berikutnya"
-                    },
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 12.sp,
-                        color = TextSecondary
-                    )
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (autoMixEnabled) {
+                SettingsDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    listOf(0, 3, 5, 8, 10).forEach { option ->
-                        val isSelected = crossfadeSeconds == option
-                        val label = if (option == 0) "Mati" else "${option}d"
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) Accent else Surface)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isSelected) Accent else Border,
-                                    shape = RoundedCornerShape(10.dp)
+                    Text(
+                        text = "Mode transisi",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextPrimary
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            AutoMixMode.OTOMATIS to "Otomatis",
+                            AutoMixMode.SELALU_BLEND to "Selalu blend",
+                            AutoMixMode.SEDERHANA to "Sederhana"
+                        ).forEach { (mode, label) ->
+                            val isSelected = autoMixMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) Accent else Surface)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) Accent else Border,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onAutoMixModeChanged(mode) }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) OnAccent else TextMuted
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                .clickable { onCrossfadeChanged(option) }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) OnAccent else TextMuted
-                                )
-                            )
+                            }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val note = when {
+                        autoMixMode == AutoMixMode.SELALU_BLEND -> "Bisa terasa berat di HP lama"
+                        autoMixMode == AutoMixMode.OTOMATIS && !basicBlendOk ->
+                            "Perangkat ini memakai transisi sederhana. Pilih 'Selalu blend' untuk mencoba."
+                        autoMixMode == AutoMixMode.SEDERHANA -> "Selalu memakai transisi sederhana satu pemutar"
+                        else -> ""
+                    }
+                    if (note.isNotEmpty()) {
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                        )
                     }
                 }
             }

@@ -156,6 +156,7 @@ fun AppRoot(
     val isAutoRadioEnabled by playerViewModel.isAutoRadioEnabled.collectAsStateWithLifecycle()
     val crossfadeSeconds by playerViewModel.crossfadeSeconds.collectAsStateWithLifecycle()
     val autoMixEnabled by playerViewModel.autoMixEnabled.collectAsStateWithLifecycle()
+    val autoMixMode by playerViewModel.autoMixMode.collectAsStateWithLifecycle()
     val isLyricsEnabled by playerViewModel.isLyricsEnabled.collectAsStateWithLifecycle()
     val animationsEnabled by playerViewModel.animationsEnabled.collectAsStateWithLifecycle()
     val liquidGlassEnabled by playerViewModel.liquidGlassEnabled.collectAsStateWithLifecycle()
@@ -452,10 +453,12 @@ fun AppRoot(
                 SettingsScreen(
                     isAutoRadioEnabled = isAutoRadioEnabled,
                     onAutoRadioChanged = playerViewModel::setAutoRadioEnabled,
-                    crossfadeSeconds = crossfadeSeconds,
-                    onCrossfadeChanged = playerViewModel::setCrossfadeSeconds,
+                    // crossfadeSeconds tetap dikoleksi di atas untuk kompatibilitas,
+                    // tetapi pengaturannya sudah tidak ditampilkan atau dipakai lagi.
                     autoMixEnabled = autoMixEnabled,
                     onAutoMixChanged = playerViewModel::setAutoMixEnabled,
+                    autoMixMode = autoMixMode,
+                    onAutoMixModeChanged = playerViewModel::setAutoMixMode,
                     isLyricsEnabled = isLyricsEnabled,
                     onLyricsEnabledChanged = playerViewModel::setLyricsEnabled,
                     animationsEnabled = animationsEnabled,

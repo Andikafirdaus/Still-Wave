@@ -1,0 +1,932 @@
+package com.example.still_wave_music_player.playback
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaCodec
+import android.os.Process
+import android.util.Log
+import androidx.media3.common.C
+import com.example.still_wave_music_player.data.remote.ResolvedStream
+import com.example.still_wave_music_player.data.remote.YouTubeStreamResolver
+import com.example.still_wave_music_player.together.ListenTogetherManager
+import com.example.still_wave_music_player.utils.DevicePerformanceProfile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.log10
+import kotlin.math.sqrt
+import kotlin.math.abs
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
+import android.os.Looper
+import android.os.Handler
+
+/**
+ * SPIKE-A: uji kelayakan unduh + decode lagu berikutnya di latar belakang.
+ *
+ * HANYA mengukur dan mencetak log. Tidak menyentuh pipeline audio, tidak
+ * mengubah suara, tidak mengubah logika Auto Mix. Semua kegagalan dibungkus
+ * try/catch dan tidak pernah mengganggu pemutaran.
+ */
+object AutoMixAnalysisSpike {
+    private const val TAG = "MusikPlayer"
+    const val SPIKE_A_ENABLED = true
+    private const val RANGE_CHUNK_BYTES = 1L * 1024L * 1024L
+    private const val LOG_PREFIX = "AUTOMIX SPIKE-A"
+
+    /**
+     * Eksperimen: jika true, selalu unduh dengan header Range per potongan 1 MB
+     * (bukan unduhan penuh). Mode unduh penuh tetap ada di [downloadWithProgress]
+     * sebagai opsi, dipilih lewat konstanta ini.
+     */
+    const val DOWNLOAD_MODE_RANGE = true
+    const val SPIKE_B_ENABLED = true
+    private const val ANALYSIS_VERSION = 3
+    private const val OUTRO_THRESHOLD_6_DB = 6f
+    private const val OUTRO_THRESHOLD_12_DB = 12f
+    private const val WINDOW_MS = 100L
+    private const val SMOOTH_WINDOWS = 10
+    private const val SILENCE_DB = -50f
+    private const val OUTRO_DROP_DB = 6f
+    private const val MIN_OUTRO_MS = 1_500L
+
+    internal data class AnalysisProfile(
+        val videoId: String,
+        val durationMs: Long,
+        val smoothDbX10: List<Int>,
+        val introEndMs: Long,
+        /** Ambang ref-12 dB: akhir jendela terakhir yang masih >= ref-12. */
+        val outroStartMs: Long,
+        /** Ambang ref-6 dB (lebih cepat dari outroStartMs). Nilai utama untuk "outro tercapai". */
+        val outroMulai6Ms: Long,
+        val trailingSilenceMs: Long,
+        val type: String
+    )
+
+    private val profiles = ConcurrentHashMap<String, AnalysisProfile>()
+    private val introLogged = CopyOnWriteArraySet<String>()
+    private val outroLogged = CopyOnWriteArraySet<String>()
+
+    private var runningJob: Job? = null
+    private var runningVideoId: String? = null
+    private var currentFile: File? = null
+    private var generation = 0L
+    @Volatile
+    private var cancelled = false
+    private var cancelReason: String = ""
+    @Volatile
+    private var activeConn: HttpURLConnection? = null
+    private val counter = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** JobContext per-jobs untuk FIX12. */
+    private class JobContext(
+        val generation: Long,
+        val videoId: String,
+        val file: File,
+        @Volatile var conn: HttpURLConnection?
+    )
+
+    fun start(
+        context: Context,
+        nextVideoId: String,
+        profile: DevicePerformanceProfile,
+        remainingSecondsProvider: (() -> Double)? = null,
+        caller: String = "tak dikenal"
+    ) {
+        if (!SPIKE_A_ENABLED) return
+        if (profile != DevicePerformanceProfile.PENUH) {
+            Log.d(TAG, "$LOG_PREFIX dilewati profil=$profile")
+            return
+        }
+        if (SPIKE_B_ENABLED) {
+            loadProfile(context = context, videoId = nextVideoId)?.let {
+                profiles[nextVideoId] = it
+                Log.d(TAG, "$LOG_PREFIX cache ada $nextVideoId")
+                return
+            }
+        }
+        try {
+            if (ListenTogetherManager.isConnected()) {
+                Log.d(TAG, "$LOG_PREFIX dilewati listening together aktif")
+                return
+            }
+            if (nextVideoId.isBlank()) {
+                Log.d(TAG, "$LOG_PREFIX dilewati videoId kosong")
+                return
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "$LOG_PREFIX cek gagal: ${e.message ?: e.javaClass.simpleName}")
+        }
+
+        val jobGeneration: Long
+        val file: File
+        val ctx: JobContext
+        synchronized(this) {
+            // Cegah job dobel untuk videoId yang sama secara atomik.
+            if (runningJob?.isActive == true && runningVideoId == nextVideoId) {
+                Log.d(TAG, "$LOG_PREFIX lewati: sudah berjalan $nextVideoId (dari $caller)")
+                return
+            }
+            // Batalkan job lama HANYA jika videoId-nya berbeda.
+            // Job untuk videoId yang sama TIDAK boleh dibatalkan.
+            if (runningJob?.isActive == true && runningVideoId != nextVideoId) {
+                Log.d(TAG, "$LOG_PREFIX batal: digantikan id=${runningVideoId} oleh=$nextVideoId")
+                runningJob?.cancel()
+            }
+            generation += 1L
+            jobGeneration = generation
+            cancelReason = ""
+            runningVideoId = nextVideoId
+            file = File(context.cacheDir, "spike_a_${nextVideoId}_${counter.incrementAndGet()}.tmp")
+            runCatching { if (file.exists()) file.delete() }
+            currentFile = file
+            cancelled = false
+            // BUGFIX FIX12: JobContext per-job. Koneksi milik job ini,
+            // bukan field bersama.
+            ctx = JobContext(jobGeneration, nextVideoId, file, null)
+            val s = CoroutineScope(Dispatchers.IO)
+            runningJob = s.launch {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    runSpike(context, ctx, remainingSecondsProvider, caller)
+                } catch (e: CancellationException) {
+                    // dibatalkan normal
+                } catch (e: Throwable) {
+                    Log.w(TAG, "$LOG_PREFIX terputus: ${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    // BUGFIX FIX12: putuskan HANYA koneksi milik job ini.
+                    ctx.conn?.let { runCatching { it.disconnect() } }
+                    // Sinkronkan field bersama HANYA jika job ini masih terkini.
+                    synchronized(this) {
+                        if (generation == ctx.generation) {
+                            activeConn = null
+                            runningVideoId = null
+                            runningJob = null
+                            currentFile = null
+                            cancelled = false
+                        }
+                    }
+                    runCatching { ctx.file.delete() }
+                    s.cancel()
+                }
+            }
+        }
+    }
+
+    fun cancel(reason: String = "transisi") {
+        val cancelledId: String?
+        synchronized(this) {
+            cancelReason = reason
+            cancelled = true
+            cancelledId = runningVideoId
+            runningJob?.cancel()
+            // BUGFIX FIX11: tidak ada scope bersama yang dibatalkan.
+            // Job dibatalkan via runningJob.cancel() saja.
+        }
+        activeConn?.let { runCatching { it.disconnect() } }
+        activeConn = null
+        currentFile?.let { runCatching { it.delete() } }
+        currentFile = null
+        Log.d(TAG, "$LOG_PREFIX batal: $reason id=${cancelledId ?: "?"}")
+    }
+
+    /**
+     * Batalkan job spike HANYA jika runningVideoId sama dengan [supersededId]
+     * DAN [supersededId] TIDAK sama dengan [expectedNextId] (lagu berikutnya yang
+     * seharusnya tetap dianalisis). Job untuk [currentTrackId] atau [expectedNextId]
+     * TIDAK dibatalkan.
+     *
+     * Log: "SPIKE-A batal: antrean berubah id=<supersededId> expectedNext=<expectedNextId>"
+     */
+    fun cancelSuperseded(
+        supersededId: String,
+        expectedNextId: String,
+        currentTrackId: String?,
+        reason: String = "antrean berubah"
+    ) {
+        val shouldCancel: Boolean
+        synchronized(this) {
+            // Batalkan hanya jika:
+            // 1. Job berjalan untuk supersededId (lagu lama yang sudah diputar)
+            // 2. supersededId TIDAK sama dengan expectedNextId (lagu berikutnya)
+            // 3. supersededId TIDAK sama dengan currentTrackId (lagu yang sedang diputar)
+            shouldCancel = runningVideoId == supersededId &&
+                supersededId != expectedNextId &&
+                (currentTrackId == null || supersededId != currentTrackId)
+        }
+        if (shouldCancel) {
+            Log.d(TAG, "$LOG_PREFIX batal: $reason id=$supersededId expectedNext=$expectedNextId")
+            cancel(reason)
+        }
+    }
+
+    private suspend fun runSpike(
+        context: Context,
+        ctx: JobContext,
+        remainingSecondsProvider: (() -> Double)?,
+        caller: String
+    ) {
+        val nextVideoId = ctx.videoId
+        val file = ctx.file
+        val jobGeneration = ctx.generation
+
+        // BUGFIX FIX12: generation guard awal.
+        if (!ensureActive(ctx)) {
+            Log.d(TAG, "$LOG_PREFIX batal: basi di awal id=$nextVideoId")
+            return
+        }
+
+        val resolved: ResolvedStream = try {
+            YouTubeStreamResolver.getCached(nextVideoId)
+                ?: runCatching { YouTubeStreamResolver.resolve(nextVideoId) }.getOrNull()
+                ?: run {
+                    Log.d(TAG, "$LOG_PREFIX resolver tidak tersedia untuk $nextVideoId")
+                    return
+                }
+        } catch (e: Throwable) {
+            Log.w(TAG, "$LOG_PREFIX resolver gagal: ${e.message ?: e.javaClass.simpleName}")
+            return
+        }
+
+        // BUGFIX FIX12: generation guard setelah resolve.
+        if (!ensureActive(ctx)) {
+            Log.d(TAG, "$LOG_PREFIX batal: basi di resolve id=$nextVideoId")
+            return
+        }
+
+        Log.d(
+            TAG,
+            "$LOG_PREFIX mulai $nextVideoId itag=${resolved.itag} client=${resolved.clientName} dari=$caller"
+        )
+
+        cancelled = false
+        runCatching { if (file.exists()) file.delete() }
+        currentFile = file
+        val dl = downloadWithProgress(resolved, file, ctx)
+        if (dl == null) {
+            Log.d(TAG, "$LOG_PREFIX unduh gagal/throttle untuk $nextVideoId, berhenti")
+            return
+        }
+        val bytes = dl.first
+        val ms = dl.second
+        val kbps = if (ms > 0) (bytes * 8.0 / 1000.0) / (ms / 1000.0) else 0.0
+        Log.d(TAG, "$LOG_PREFIX unduh selesai bytes=$bytes ms=$ms kbps=${"%.0f".format(kbps)}")
+
+        if (cancelled) {
+            Log.d(TAG, "$LOG_PREFIX batal: $cancelReason id=$nextVideoId")
+            ctx.conn?.let { runCatching { it.disconnect() } }
+            ctx.conn = null
+            synchronized(this) {
+                if (generation == jobGeneration) activeConn = null
+            }
+            return
+        }
+        // BUGFIX FIX12: generation guard sebelum decode.
+        if (!ensureActive(ctx)) {
+            Log.d(TAG, "$LOG_PREFIX batal: basi di decode id=$nextVideoId")
+            return
+        }
+        // Diagnostik: ukuran di disk vs bytes unduh harus sama.
+        val sizeOnDisk = runCatching { file.length() }.getOrDefault(-1L)
+        Log.d(TAG, "$LOG_PREFIX file ukuranDisk=$sizeOnDisk bytesUnduh=$bytes")
+        if (sizeOnDisk != bytes) {
+            Log.d(TAG, "$LOG_PREFIX ukuran tidak cocok, decode dilewati")
+            return
+        }
+        val dec = decodeStats(file, ctx)
+        if (dec == null) {
+            // BUGFIX FIX2: bedakan pembatalan biasa vs kegagalan decode.
+            if (cancelled || !ensureActive(ctx)) {
+                Log.d(TAG, "$LOG_PREFIX decode dibatalkan id=$nextVideoId")
+            } else {
+                Log.d(TAG, "$LOG_PREFIX decode gagal untuk $nextVideoId")
+            }
+            return
+        }
+        // BUGFIX FIX12: generation guard sebelum simpan cache.
+        if (!ensureActive(ctx)) {
+            Log.d(TAG, "$LOG_PREFIX batal: basi di simpan cache id=$nextVideoId")
+            return
+        }
+        if (SPIKE_B_ENABLED && dec.curveDb.isNotEmpty()) {
+            val profile = analyzeCurve(nextVideoId, dec.durationMs, dec.curveDb)
+            profiles[nextVideoId] = profile
+            saveProfile(context, profile)
+            logProfile(profile)
+        }
+        val factor = if (dec.ms > 0) "%.1f".format(dec.durationMs / dec.ms.toDouble()) else "?"
+        Log.d(
+            TAG,
+            "$LOG_PREFIX decode selesai ms=${dec.ms} frames=${dec.frames} " +
+                "durasiMs=${dec.durationMs} sampleRate=${dec.sampleRate} " +
+                "channels=${dec.channels} faktor=${factor}x " +
+                "totalOutputBytes=${dec.totalOutputBytes} outputBuffers=${dec.outputBuffers}"
+        )
+        runCatching { file.delete() }
+        currentFile = null
+
+        // Log ringkas: total waktu (unduh + decode), heap, dan sisa lagu aktif.
+        // Provider membaca ExoPlayer sehingga harus dipanggil di main thread.
+        val remainingSec: Double = try {
+            val provider = remainingSecondsProvider
+            if (provider == null) {
+                -1.0
+            } else {
+                withContext(Dispatchers.Main.immediate) {
+                    val v = provider.invoke()
+                    if (v.isFinite()) v else -1.0
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "$LOG_PREFIX sisaLagu=? (gagal ambil di main thread: ${e.javaClass.simpleName})")
+            -1.0
+        }
+        val remainingLabel = if (remainingSec < 0) "?" else "%.1f".format(remainingSec)
+        val totalMs = ms + dec.ms
+        val heapMaxMb = Runtime.getRuntime().maxMemory() / 1024.0 / 1024.0
+        val usedMb = Runtime.getRuntime().totalMemory() / 1024.0 / 1024.0
+        Log.d(
+            TAG,
+            "$LOG_PREFIX total ms=$totalMs heapMaxMB=${"%.0f".format(heapMaxMb)} " +
+                "usedMB=${"%.0f".format(usedMb)} sisaLagu=${remainingLabel}"
+        )
+    }
+
+    /**
+     * BUGFIX FIX12: cek apakah job ini masih aktif (generation match + cancelled false).
+     * @return true jika job masih relevan, false jika sudah basi.
+     */
+    private fun ensureActive(ctx: JobContext): Boolean {
+        synchronized(this) {
+            if (generation != ctx.generation) return false
+        }
+        return !cancelled
+    }
+
+    private fun downloadWithProgress(resolved: ResolvedStream, file: File, ctx: JobContext): Pair<Long, Long>? {
+        val start = System.currentTimeMillis()
+        if (DOWNLOAD_MODE_RANGE) {
+            // Eksperimen: selalu pakai Range per potongan 1 MB.
+            val total = downloadInRanges(resolved, file, ctx)
+            if (total > 0) return total to (System.currentTimeMillis() - start)
+            Log.d(TAG, "$LOG_PREFIX unduh (Range) tidak menghasilkan byte, berhenti tanpa retry")
+            return null
+        }
+        // Mode unduh penuh (cadangan): coba dulu satu permintaan penuh,
+        // baru jatuh ke Range bila tidak ada byte.
+        var total = openAndCopy(resolved.url, resolved.userAgent, file, rangeStart = null, ctx = ctx)
+        if (total > 0) return total to (System.currentTimeMillis() - start)
+        total = downloadInRanges(resolved, file, ctx)
+        if (total > 0) return total to (System.currentTimeMillis() - start)
+        Log.d(TAG, "$LOG_PREFIX unduh tidak menghasilkan byte, berhenti tanpa retry")
+        return null
+    }
+
+    private fun downloadInRanges(resolved: ResolvedStream, file: File, ctx: JobContext): Long {
+        file.writeBytes(ByteArray(0))
+        var offset = 0L
+        var total = 0L
+        var partIndex = 0
+        while (!cancelled) {
+            // BUGFIX FIX12: generation guard di tiap iterasi loop unduh.
+            if (!ensureActive(ctx)) {
+                Log.d(TAG, "$LOG_PREFIX batal: basi di unduh potongan=$partIndex id=${ctx.videoId}")
+                break
+            }
+            val chunkStartMs = System.currentTimeMillis()
+            val n = openAndCopy(resolved.url, resolved.userAgent, file, rangeStart = offset, append = true, ctx = ctx)
+            val chunkMs = System.currentTimeMillis() - chunkStartMs
+            if (n <= 0) break
+            total += n
+            offset += n
+            val kbps = if (chunkMs > 0) (n * 8.0 / 1000.0) / (chunkMs / 1000.0) else 0.0
+            Log.d(
+                TAG,
+                "$LOG_PREFIX potongan $partIndex bytes=$n ms=$chunkMs kbps=${"%.0f".format(kbps)}"
+            )
+            partIndex++
+            if (n < RANGE_CHUNK_BYTES) break
+        }
+        if (cancelled) Log.d(TAG, "$LOG_PREFIX unduh dibatalkan (batal: $cancelReason) id=${ctx.videoId}")
+        return total
+    }
+
+    private fun openAndCopy(
+        url: String,
+        userAgent: String,
+        file: File,
+        rangeStart: Long?,
+        append: Boolean = false,
+        ctx: JobContext
+    ): Long {
+        if (cancelled) return 0L
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", userAgent)
+            if (rangeStart != null) {
+                setRequestProperty("Range", "bytes=$rangeStart-${rangeStart + RANGE_CHUNK_BYTES - 1}")
+            }
+            connectTimeout = 15_000
+            readTimeout = 30_000
+        }
+        // BUGFIX FIX12: koneksi milik job ini, bukan field bersama.
+        ctx.conn = conn
+        synchronized(this) {
+            if (generation == ctx.generation) activeConn = conn
+        }
+        val status = conn.responseCode
+        val contentLength = conn.contentLength.toLong()
+        val query = runCatching { URL(url).query ?: "" }.getOrDefault("")
+        val hasRatebypass = query.contains("ratebypass", ignoreCase = true)
+        val hasN = Regex("[?&]n=").containsMatchIn(url)
+        Log.d(
+            TAG,
+            "$LOG_PREFIX unduh HTTP=$status contentLength=$contentLength " +
+                "ratebypass=$hasRatebypass hasN=$hasN range=${rangeStart ?: -1L}"
+        )
+        if (status != 200 && status != 206) {
+            conn.disconnect()
+            ctx.conn = null
+            synchronized(this) {
+                if (generation == ctx.generation) activeConn = null
+            }
+            Log.d(TAG, "$LOG_PREFIX HTTP status=$status")
+            return 0L
+        }
+        // RandomAccessFile hanya mendukung "r"/"rw"/"rws"/"rwd", bukan "w".
+        // Mode "rw" untuk tulis baru; "rw" + seek(length) untuk append potongan Range.
+        val mode = "rw"
+        var written = 0L
+        RandomAccessFile(file, mode).use { raf ->
+            raf.seek(raf.length())
+            conn.inputStream.buffered().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (!cancelled) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    raf.write(buf, 0, n)
+                    written += n
+                    if (rangeStart != null && written >= RANGE_CHUNK_BYTES) break
+                }
+            }
+        }
+        conn.disconnect()
+        ctx.conn = null
+        synchronized(this) {
+            if (generation == ctx.generation) activeConn = null
+        }
+        return written
+    }
+
+    private fun isActiveNotCancelled(): Boolean = !cancelled
+
+    private fun appendPcmCurve(
+        buffer: java.nio.ByteBuffer,
+        offset: Int,
+        size: Int,
+        sampleRate: Int,
+        channels: Int,
+        bytesPerSample: Int,
+        squares: DoubleArray,
+        frames: LongArray,
+        curve: MutableList<Float>
+    ) {
+        try {
+            val dup = buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            dup.position(offset.coerceAtLeast(0))
+            dup.limit((offset + size).coerceAtMost(buffer.limit()))
+            val frameBytes = channels * bytesPerSample
+            val windowFrames = (sampleRate / 10).coerceAtLeast(1)
+            while (dup.remaining() >= frameBytes) {
+                var square = 0.0
+                repeat(channels) {
+                    square += if (bytesPerSample == 4) {
+                        val v = dup.getFloat().toDouble(); v * v
+                    } else {
+                        val v = dup.getShort().toDouble() / Short.MAX_VALUE; v * v
+                    }
+                }
+                squares[0] += square / channels
+                frames[0]++
+                if (frames[0] >= windowFrames) {
+                    val rms = sqrt(squares[0] / frames[0].coerceAtLeast(1L))
+                    curve += (20.0 * log10(rms.coerceAtLeast(1e-9))).coerceAtLeast(-90.0).toFloat()
+                    squares[0] = 0.0
+                    frames[0] = 0L
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "$LOG_PREFIX kurva RMS gagal: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun decodeStats(file: File, ctx: JobContext): DecodeStats? {
+        val start = System.currentTimeMillis()
+        var extractor: MediaExtractor? = null
+        var codec: MediaCodec? = null
+        val released = booleanArrayOf(false)
+        var frames = 0L
+        var sampleRate = 0
+        var channels = 0
+        var durationMs = 0L
+        var lastStage = "mulai"
+        var totalOutputBytes = 0L
+        var outputBuffers = 0L
+        val curve = ArrayList<Float>()
+        val windowSquaresRef = doubleArrayOf(0.0)
+        val windowFramesRef = longArrayOf(0L)
+        var curveRate = 48_000
+        var curveChannels = 2
+        var curveBytes = 2
+        return try {
+            extractor = MediaExtractor()
+            runCatching { extractor!!.setDataSource(file.absolutePath) }
+                .onFailure {
+                    Log.d(TAG, "$LOG_PREFIX tahap setDataSource gagal: ${it.message ?: it.javaClass.simpleName}")
+                    return null
+                }
+            lastStage = "setDataSource"
+            Log.d(TAG, "$LOG_PREFIX tahap setDataSource ok, trackCount=${extractor.trackCount}")
+            val track = selectAudioTrack(extractor)
+            if (track < 0) {
+                Log.d(TAG, "$LOG_PREFIX tahap pilih track gagal: tidak ada track audio")
+                return null
+            }
+            // Pilih track SEBELUM mengambil format, dan teruskan format Opus apa adanya
+            // (mengikut sertakan csd-0/1/2) ke codec, jangan buat ulang MediaFormat.
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            val mime = format.getString(MediaFormat.KEY_MIME)
+            val sr = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+            val ch = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
+            val maxIn = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE))
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtMost(512 * 1024)
+            else 512 * 1024
+            sampleRate = sr
+            channels = ch
+            durationMs = try {
+                if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000L else 0L
+            } catch (e: Exception) { 0L }
+            Log.d(
+                TAG,
+                "$LOG_PREFIX tahap pilih track ok mime=$mime sampleRate=$sr channelCount=$ch track=$track"
+            )
+            lastStage = "pilih track"
+            if (mime.isNullOrEmpty() || !mime.startsWith("audio/")) {
+                Log.d(TAG, "$LOG_PREFIX decode gagal: mime bukan audio ($mime)")
+                return null
+            }
+            // Teruskan format asli dari extractor (mengikuti header Opus/csd).
+            val codecFormat = format
+            if (!codecFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                codecFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxIn)
+            }
+
+            runCatching {
+                codec = MediaCodec.createDecoderByType(mime)
+                codec!!.configure(codecFormat, null, null, 0)
+                codec.start()
+            }.onFailure {
+                Log.d(TAG, "$LOG_PREFIX tahap configure codec gagal: ${it.message ?: it.javaClass.simpleName}")
+                return null
+            }
+            lastStage = "configure codec"
+            Log.d(TAG, "$LOG_PREFIX tahap configure codec ok (mime=$mime)")
+
+            // codec & extractor kini non-null; release hanya di finally di akhir.
+            val c = codec ?: return null
+            val ex = extractor ?: return null
+            val info = MediaCodec.BufferInfo()
+            var eos = false
+            var inputDone = false
+            var gotFirstInput = false
+            var bytesPerPcmSample = 2
+            var stallStartMs = System.currentTimeMillis()
+            var sawActivity = true
+            lastStage = "decode loop mulai"
+            Log.d(TAG, "$LOG_PREFIX decode loop mulai")
+            var bufferCount = 0L
+            while (!cancelled) {
+                // BUGFIX FIX12: generation guard tiap 100 buffer decode.
+                bufferCount++
+                if (bufferCount % 100L == 0L && !ensureActive(ctx)) {
+                    Log.d(TAG, "$LOG_PREFIX batal: basi di decode buffer=$bufferCount id=${ctx.videoId}")
+                    break
+                }
+                if (!inputDone && !eos) {
+                    val inIdx = c.dequeueInputBuffer(500)
+                    if (inIdx >= 0) {
+                        val inBuf = c.getInputBuffer(inIdx) ?: continue
+                        inBuf.clear()
+                        val n = ex.readSampleData(inBuf, 0)
+                        if (n < 0) {
+                            c.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            c.queueInputBuffer(inIdx, 0, n, ex.sampleTime, 0)
+                            ex.advance()
+                            sawActivity = true
+                            if (!gotFirstInput) {
+                                gotFirstInput = true
+                                lastStage = "decode loop input pertama"
+                                Log.d(TAG, "$LOG_PREFIX decode loop input pertama (bytes=$n)")
+                            }
+                        }
+                    }
+                }
+                val outIdx = c.dequeueOutputBuffer(info, 500)
+                when (outIdx) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val nf = c.outputFormat
+                        sampleRate = nf.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channels = nf.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        val enc = if (nf.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                            nf.getInteger(MediaFormat.KEY_PCM_ENCODING) else 0
+                        bytesPerPcmSample = if (enc == C.ENCODING_PCM_FLOAT) 4 else 2
+                        curveRate = sampleRate
+                        curveChannels = channels
+                        curveBytes = bytesPerPcmSample
+                        lastStage = "output format berubah (sampleRate=$sampleRate ch=$channels enc=$enc)"
+                        Log.d(TAG, "$LOG_PREFIX $lastStage")
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> { /* belum ada data; lanjut loop */ }
+                    else -> if (outIdx >= 0) {
+                        val size = info.size
+                        val outBuffer = c.getOutputBuffer(outIdx)
+                        if (outBuffer != null && size > 0) {
+                            appendPcmCurve(
+                                outBuffer,
+                                info.offset,
+                                size,
+                                curveRate,
+                                curveChannels.coerceAtLeast(1),
+                                curveBytes,
+                                windowSquaresRef,
+                                windowFramesRef,
+                                curve
+                            )
+                            frames += size / (bytesPerPcmSample * channels.coerceAtLeast(1))
+                        }
+                        if (size > 0) {
+                            totalOutputBytes += size
+                            outputBuffers++
+                        }
+                        c.releaseOutputBuffer(outIdx, false)
+                        sawActivity = true
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            eos = true
+                            lastStage = "EOS diterima"
+                            Log.d(TAG, "$LOG_PREFIX $lastStage")
+                        }
+                    }
+                }
+                if (sawActivity) {
+                    stallStartMs = System.currentTimeMillis()
+                    sawActivity = false
+                } else if (System.currentTimeMillis() - stallStartMs >= 5_000L) {
+                    lastStage = "stall 5 detik"
+                    Log.d(TAG, "$LOG_PREFIX decode macet tahap=$lastStage")
+                    return null
+                }
+                if (inputDone && eos) break
+            }
+            if (cancelled) {
+                Log.d(TAG, "$LOG_PREFIX decode dibatalkan (batal: $cancelReason), tahapTerakhir=$lastStage")
+                return null
+            }
+            DecodeStats(
+                ms = System.currentTimeMillis() - start,
+                frames = frames,
+                durationMs = durationMs,
+                sampleRate = sampleRate,
+                channels = channels,
+                totalOutputBytes = totalOutputBytes,
+                outputBuffers = outputBuffers,
+                curveDb = curve
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "$LOG_PREFIX decode error (tahapTerakhir=$lastStage): ${e.message ?: e.javaClass.simpleName}", e)
+            null
+        } finally {
+            // SATU-SATUNYA tempat release codec: di blok finally terluar,
+            // setelah loop selesai/dibatalkan. Tidak ada release/stop di dalam
+            // loop atau di helper per-putaran.
+            codec?.let { releaseCodec(it, released, "akhir decodeStats (tahap=$lastStage)") }
+            extractor?.release()
+        }
+    }
+
+    internal fun analyzeCurveForTest(id: String, duration: Long, curve: List<Float>): AnalysisProfile =
+        analyzeCurve(id, duration, curve)
+
+    private fun analyzeCurve(id: String, duration: Long, curve: List<Float>): AnalysisProfile {
+        val smooth = curve.mapIndexed { i, _ -> curve.subList(maxOf(0, i - SMOOTH_WINDOWS + 1), i + 1).average().toFloat() }
+        val sorted = smooth.sorted()
+        val ref = sorted[((sorted.size - 1) * 0.8).toInt()]
+        var trailing = 0
+        for (i in smooth.indices.reversed()) { if (smooth[i] < SILENCE_DB) trailing++ else break }
+        val trailingMs = trailing * WINDOW_MS
+        val effective = (smooth.size - trailing).coerceAtLeast(1)
+        val totalMs = smooth.size * WINDOW_MS
+        // Akhir efektif = durasi mengurangi bagian senyap di ekor.
+        val effectiveEndMs = effective * WINDOW_MS
+
+        // BUGFIX FIX3: diagnostik dB per detik untuk 30 detik terakhir (diagnostik saja).
+        // Dipanggil lewat fungsi terpisah agar bisa di-override di unit test JVM
+        // (android.util.Log tidak tersedia di JVM test).
+        logDiagnosticDbPerSec(id, smooth, effective)
+
+        // BUGFIX FIX2+FIX3: outroMulaiX = akhir jendela terakhir yang masih >= ref - X dB.
+        // X=6 (lebih ketat) → lebih cepat (nilainya lebih kecil).
+        // X=12 (lebih longgar) → lebih lambat (nilainya lebih besar).
+        // Jaminan: outroMulai6Ms <= outroStartMs (outroMulai12).
+        val lastLoud6 = smooth.subList(0, effective).indexOfLast { it >= ref - OUTRO_THRESHOLD_6_DB }
+        val outro6 = ((lastLoud6 + 1) * WINDOW_MS).coerceAtLeast(0L)
+        val lastLoud12 = smooth.subList(0, effective).indexOfLast { it >= ref - OUTRO_THRESHOLD_12_DB }
+        val outro12 = ((lastLoud12 + 1) * WINDOW_MS).coerceAtLeast(0L)
+
+        // BUGFIX FIX3: jika outro12 sudah mencapai akhir efektif (tidak ada penurunan di ekor),
+        // lagu keras sampai ujung → "tegas", bukan "outro-pelan" di 0:00.
+        val outroStartRaw = if (outro12 >= effectiveEndMs - MIN_OUTRO_MS) effectiveEndMs else outro12
+        val outroMulai6Raw = if (outro6 >= effectiveEndMs - MIN_OUTRO_MS) effectiveEndMs else outro6
+
+        // Jaminan: outroMulai6 <= outroStart (outroMulai12).
+        val outroStartMs = outroStartRaw
+        val outroMulai6Ms = if (outroMulai6Raw > outroStartRaw) outroStartRaw else outroMulai6Raw
+
+        var intro = 0L
+        val need = (2_000L / WINDOW_MS).toInt()
+        for (i in 0..(smooth.size - need).coerceAtLeast(0)) {
+            if (smooth.subList(i, i + need).all { it >= ref - OUTRO_THRESHOLD_6_DB }) { intro = i * WINDOW_MS; break }
+        }
+
+        // BUGFIX FIX3: tentukan tipe berdasarkan apa yang terjadi di ekor.
+        val isHardEnd = outro12 >= effectiveEndMs - MIN_OUTRO_MS
+        val endIdx = (effective - 1).coerceAtLeast(0)
+        val drop = if (outro12 < effectiveEndMs && lastLoud12 >= 0) {
+            smooth[lastLoud12] - smooth[endIdx]
+        } else 0f
+
+        val type = when {
+            // Senyap total (tidak ada jendela keras): outro-pelan.
+            lastLoud12 < 0 -> "outro-pelan"
+            // Keras sampai ujung (tidak ada penurunan di ekor): tegas.
+            isHardEnd -> "tegas"
+            // Penurunan jelas di ekor: fade.
+            drop >= OUTRO_THRESHOLD_12_DB -> "fade"
+            // Penurunan kecil (< 12 dB) di ekor: outro-pelan.
+            else -> "outro-pelan"
+        } + if (trailingMs >= 1000L) "+senyap-akhir" else ""
+
+        return AnalysisProfile(
+            id, duration,
+            smooth.map { (it * 10).toInt() },
+            intro,
+            outroStartMs,
+            outroMulai6Ms,
+            trailingMs,
+            type
+        )
+    }
+
+    private fun logProfile(p: AnalysisProfile) {
+        val ref = p.smoothDbX10.maxOrNull()?.div(10f) ?: -90f
+        val curve = p.smoothDbX10.filterIndexed { i, _ -> i % 20 == 0 }.joinToString("") { v -> when { v / 10f >= ref - 3 -> "#"; v / 10f >= ref - 6 -> "="; v / 10f >= ref - 12 -> "-"; v / 10f >= ref - 24 -> "."; else -> "_" } }
+        Log.d(TAG, "AUTOMIX SPIKE-B ${p.videoId} durasi=${formatTime(p.durationMs)} ref=${"%.1f".format(ref)} intro=${formatTime(p.introEndMs)} outroMulai=${formatTime(p.outroMulai6Ms)} outroMulai6=${formatTime(p.outroMulai6Ms)} outroMulai12=${formatTime(p.outroStartMs)} outroPanjang=${((p.durationMs - p.outroMulai6Ms).coerceAtLeast(0L) / 1000)} senyapAkhir=${p.trailingSilenceMs} tipe=${p.type}")
+        Log.d(TAG, "AUTOMIX SPIKE-B kurva ${p.videoId} $curve")
+    }
+
+    /**
+     * BUGFIX FIX2: satu-satunya formatter waktu di AutoMixAnalysisSpike.
+     * Format: m:ss dengan dua digit detik (contoh: 0:03, 3:24).
+     */
+    internal fun formatTime(ms: Long): String {
+        val m = ms / 60_000L
+        val s = (ms / 1000L) % 60
+        return "%d:%02d".format(m, s)
+    }
+
+    /**
+     * BUGFIX FIX3: diagnostik dB per detik untuk 30 detik terakhir.
+     * Dipisahkan agar bisa di-override di unit test JVM (android.util.Log tidak tersedia).
+     */
+    internal fun logDiagnosticDbPerSec(id: String, smooth: List<Float>, effective: Int) {
+        val diagStart = (effective - 300).coerceAtLeast(0)
+        val diagWindow = smooth.subList(diagStart, effective)
+        val diagDbPerSec = diagWindow
+            .map { (it * 10).toInt() }
+            .let { dbList ->
+                dbList.chunked(10).mapIndexed { sec, chunk ->
+                    "%.0f".format(chunk.average().toDouble())
+                }.joinToString(" ")
+            }
+        Log.d(TAG, "AUTOMIX SPIKE-B dB-akhir $id $diagDbPerSec")
+    }
+
+    fun onPlaybackTick(mediaId: String, positionMs: Long) {
+        if (!SPIKE_B_ENABLED) return
+        val p = profiles[mediaId] ?: return
+        // BUGFIX FIX2: pakai outroMulai6Ms sebagai nilai utama "outro tercapai".
+        if (positionMs >= p.introEndMs && introLogged.add(mediaId)) Log.d(TAG, "AUTOMIX SPIKE-B intro selesai $mediaId pos=${formatTime(positionMs)}")
+        if (p.outroMulai6Ms > 0 && positionMs >= p.outroMulai6Ms && outroLogged.add(mediaId)) Log.d(TAG, "AUTOMIX SPIKE-B outro tercapai $mediaId pos=${formatTime(positionMs)} sisa=${((p.durationMs - positionMs).coerceAtLeast(0L) / 1000)}")
+    }
+
+    private fun saveProfile(context: Context, p: AnalysisProfile) {
+        runCatching {
+            val dir = File(context.filesDir, "automix_analysis").apply { mkdirs() }
+            val o = JSONObject().apply {
+                put("v", ANALYSIS_VERSION)
+                put("durasiMs", p.durationMs)
+                put("windowMs", WINDOW_MS)
+                put("curve", JSONArray(p.smoothDbX10))
+                put("introEndMs", p.introEndMs)
+                put("outroStartMs", p.outroStartMs)
+                put("outroMulai6Ms", p.outroMulai6Ms)
+                put("trailingSilenceMs", p.trailingSilenceMs)
+                put("tipe", p.type)
+            }
+            File(dir, "${p.videoId}.json").writeText(o.toString())
+            dir.listFiles { file -> file.extension == "json" }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(300)
+                ?.forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private fun loadProfile(context: Context, videoId: String): AnalysisProfile? = runCatching {
+        val f = File(context.filesDir, "automix_analysis/$videoId.json")
+        if (!f.exists()) return@runCatching null
+        val o = JSONObject(f.readText())
+        val cachedVersion = o.optInt("v", 0)
+        if (cachedVersion != ANALYSIS_VERSION) {
+            // BUGFIX FIX4: cache lama (versi berbeda) dibuang dan dianalisis ulang.
+            Log.d(TAG, "AUTOMIX SPIKE-B cache lama dibuang id=$videoId v=$cachedVersion")
+            return@runCatching null
+        }
+        // BUGFIX FIX2: cache lama tanpa outroMulai6Ms dianggap tidak valid.
+        if (!o.has("outroMulai6Ms")) return@runCatching null
+        val a = o.optJSONArray("curve") ?: return@runCatching null
+        val curve = (0 until a.length()).map { a.optInt(it) }
+        AnalysisProfile(
+            videoId,
+            o.optLong("durasiMs"),
+            curve,
+            o.optLong("introEndMs"),
+            o.optLong("outroStartMs"),
+            o.optLong("outroMulai6Ms"),
+            o.optLong("trailingSilenceMs"),
+            o.optString("tipe")
+        )
+    }.getOrNull()
+
+    private fun selectAudioTrack(extractor: MediaExtractor): Int {
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            val mime = f.getString(MediaFormat.KEY_MIME)
+            if (!mime.isNullOrEmpty() && mime.startsWith("audio/")) return i
+        }
+        return -1
+    }
+
+    /**
+     * Satu-satunya pintu untuk me-release codec. Semua pemanggilan release codec
+     * lewat fungsi ini agar pelakunya jelas di Logcat (dengan stack trace singkat).
+     * @param released penanda agar codec benar-benar hanya direlease satu kali.
+     */
+    private fun releaseCodec(codec: MediaCodec, released: BooleanArray, why: String) {
+        if (released[0]) {
+            Log.d(TAG, "$LOG_PREFIX release codec dilewati (sudah direlease) alasan=$why")
+            return
+        }
+        released[0] = true
+        val stack = Throwable().stackTrace.take(6).joinToString("\n") { "  at ${it}" }
+        Log.d(TAG, "$LOG_PREFIX release codec alasan=$why\n$stack")
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+    }
+
+    private class DecodeStats(
+        val ms: Long,
+        val frames: Long,
+        val durationMs: Long,
+        val sampleRate: Int,
+        val channels: Int,
+        val totalOutputBytes: Long = 0L,
+        val outputBuffers: Long = 0L,
+        val curveDb: List<Float> = emptyList()
+    )
+}

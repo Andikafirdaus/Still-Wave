@@ -16,6 +16,18 @@ enum class ThemeMode {
 }
 
 /**
+ * Mode transisi Auto Mix.
+ */
+enum class AutoMixMode {
+    /** Blend dua pemutar bila perangkat memenuhi syarat, selain itu crossfade lama. */
+    OTOMATIS,
+    /** Paksa blend dua pemutar di perangkat apa pun. */
+    SELALU_BLEND,
+    /** Selalu pakai crossfade lama (satu pemutar), tidak pernah memakai pemutar kedua. */
+    SEDERHANA
+}
+
+/**
  * Repository penyimpanan pengaturan aplikasi berbasis SharedPreferences "pengaturan".
  * Mengelola opsi putar otomatis lagu serupa (radio), durasi crossfade, dan mode tema.
  */
@@ -26,6 +38,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_AUTO_RADIO = "putar_otomatis_radio"
         private const val KEY_CROSSFADE = "crossfade_detik"
         private const val KEY_AUTO_MIX = "auto_mix_aktif"
+        private const val KEY_AUTO_MIX_MODE = "auto_mix_mode"
         private const val KEY_SHOW_LYRICS = "tampilkan_lirik"
         private const val KEY_ANIMATIONS_ENABLED = "animasi_aktif"
         private const val KEY_THEME_MODE = "mode_tema"
@@ -47,11 +60,26 @@ class SettingsRepository(context: Context) {
     private val _isAutoRadioEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_RADIO, true))
     val isAutoRadioEnabled: StateFlow<Boolean> = _isAutoRadioEnabled.asStateFlow()
 
+    // TIDAK DIPAKAI LAGI: pengaturan durasi crossfade diabaikan (Auto Mix mengatur
+    // durasinya sendiri). Kunci SharedPreferences & field dipertahankan; pembersihan
+    // ditunda ke tahap berikutnya.
     private val _crossfadeSeconds = MutableStateFlow(prefs.getInt(KEY_CROSSFADE, 0))
+    @Suppress("unused")
     val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
 
     private val _autoMixEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_MIX, false))
     val autoMixEnabled: StateFlow<Boolean> = _autoMixEnabled.asStateFlow()
+
+    private val _autoMixMode: MutableStateFlow<AutoMixMode> = run {
+        val saved = prefs.getString(KEY_AUTO_MIX_MODE, AutoMixMode.OTOMATIS.name)
+        val initial = try {
+            AutoMixMode.valueOf(saved ?: AutoMixMode.OTOMATIS.name)
+        } catch (_: Exception) {
+            AutoMixMode.OTOMATIS
+        }
+        MutableStateFlow(initial)
+    }
+    val autoMixMode: StateFlow<AutoMixMode> = _autoMixMode.asStateFlow()
 
     private val _isLyricsEnabled = MutableStateFlow(prefs.getBoolean(KEY_SHOW_LYRICS, true))
     val isLyricsEnabled: StateFlow<Boolean> = _isLyricsEnabled.asStateFlow()
@@ -81,6 +109,8 @@ class SettingsRepository(context: Context) {
         _isAutoRadioEnabled.value = enabled
     }
 
+    // TIDAK DIPAKAI LAGI: disetel hanya agar data SharedPreferences tidak rusak.
+    @Suppress("unused")
     fun setCrossfadeSeconds(seconds: Int) {
         prefs.edit().putInt(KEY_CROSSFADE, seconds).apply()
         _crossfadeSeconds.value = seconds
@@ -89,6 +119,11 @@ class SettingsRepository(context: Context) {
     fun setAutoMixEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_MIX, enabled).apply()
         _autoMixEnabled.value = enabled
+    }
+
+    fun setAutoMixMode(mode: AutoMixMode) {
+        prefs.edit().putString(KEY_AUTO_MIX_MODE, mode.name).apply()
+        _autoMixMode.value = mode
     }
 
     fun setLyricsEnabled(enabled: Boolean) {

@@ -19,6 +19,7 @@ import com.example.still_wave_music_player.data.local.AppDatabase
 import com.example.still_wave_music_player.data.model.LyricsUiState
 import com.example.still_wave_music_player.data.model.Song
 import com.example.still_wave_music_player.data.remote.YouTubeMusicApi
+import com.example.still_wave_music_player.data.repository.AutoMixMode
 import com.example.still_wave_music_player.data.repository.FavoritesRepository
 import com.example.still_wave_music_player.data.repository.HistoryRepository
 import com.example.still_wave_music_player.data.repository.LyricsRepository
@@ -92,8 +93,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val settingsRepository = SettingsRepository.getInstance(application)
     val isAutoRadioEnabled: StateFlow<Boolean> = settingsRepository.isAutoRadioEnabled
+    // TIDAK DIPAKAI LAGI: durasi crossfade diatur Auto Mix; dipertahankan untuk pembersihan nanti.
+    @Suppress("unused")
     val crossfadeSeconds: StateFlow<Int> = settingsRepository.crossfadeSeconds
     val autoMixEnabled: StateFlow<Boolean> = settingsRepository.autoMixEnabled
+    val autoMixMode: StateFlow<AutoMixMode> = settingsRepository.autoMixMode
     val isLyricsEnabled: StateFlow<Boolean> = settingsRepository.isLyricsEnabled
     val animationsEnabled: StateFlow<Boolean> = settingsRepository.animationsEnabled
     val themeMode: StateFlow<ThemeMode> = settingsRepository.themeMode
@@ -104,12 +108,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         settingsRepository.setAutoRadioEnabled(enabled)
     }
 
+    // TIDAK DIPAKAI LAGI (lihat field crossfadeSeconds di atas).
+    @Suppress("unused")
     fun setCrossfadeSeconds(seconds: Int) {
         settingsRepository.setCrossfadeSeconds(seconds)
     }
 
     fun setAutoMixEnabled(enabled: Boolean) {
         settingsRepository.setAutoMixEnabled(enabled)
+    }
+
+    fun setAutoMixMode(mode: AutoMixMode) {
+        settingsRepository.setAutoMixMode(mode)
     }
 
     fun setLyricsEnabled(enabled: Boolean) {

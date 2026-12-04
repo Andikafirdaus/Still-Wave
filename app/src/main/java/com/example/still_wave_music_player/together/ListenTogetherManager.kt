@@ -75,8 +75,30 @@ object ListenTogetherManager {
     private val _uiState = MutableStateFlow(TogetherUiState())
     val uiState: StateFlow<TogetherUiState> = _uiState.asStateFlow()
 
-    private var exoPlayer: ExoPlayer? = null
+    // Penunjuk dinamis: selalu mengembalikan ExoPlayer yang sedang aktif agar
+    // operasi (queue, posisi, seek) mengikuti activePlayer setelah tukar peran.
+    private var playerProvider: (() -> ExoPlayer?)? = null
     private var appContext: Context? = null
+    // Instance yang saat ini memegang playerListener, untuk re-attach yang benar.
+    private var listenerAttachedTo: ExoPlayer? = null
+
+    /** Ambil ExoPlayer aktif saat ini. */
+    private fun current(): ExoPlayer? = playerProvider?.invoke()
+
+    /**
+     * Pindahkan playerListener dari pemutar lama ke pemutar yang aktif.
+     * Dipanggil setiap kali Listening Together dimulai (createRoom/joinRoom)
+     * dan saat berakhir (leaveRoom) untuk memastikan listener selalu menempel
+     * di pemutar yang sedang aktif.
+     */
+    private fun reattachPlayerListener() {
+        listenerAttachedTo?.let { it.removeListener(playerListener) }
+        listenerAttachedTo = null
+        current()?.let {
+            it.addListener(playerListener)
+            listenerAttachedTo = it
+        }
+    }
 
     private var sseJob: Job? = null
     private var heartbeatJob: Job? = null
@@ -141,7 +163,7 @@ object ListenTogetherManager {
                         val nowServer = serverNow()
                         val expectedPositionMs = state.positionMs + (nowServer - state.atServerMs).coerceAtLeast(0L)
                         mainHandler.post {
-                            exoPlayer?.seekTo(expectedPositionMs.coerceAtLeast(0L))
+                            current()?.seekTo(expectedPositionMs.coerceAtLeast(0L))
                         }
                     }
                 }
@@ -168,13 +190,15 @@ object ListenTogetherManager {
     }
 
     /**
-     * Mendaftarkan ExoPlayer dari MusicService.
+     * Mendaftarkan penunjuk ExoPlayer dari MusicService. Listener dipasang pada
+     * instance yang aktif saat ini; selama Listening Together aktif Auto Mix
+     * nonaktif sehingga peran tidak bertukar dan instance tetap sama.
      */
-    fun attachPlayer(context: Context, player: ExoPlayer) {
+    fun attachPlayer(context: Context, provider: () -> ExoPlayer?) {
         mainHandler.post {
             appContext = context.applicationContext
-            exoPlayer = player
-            player.addListener(playerListener)
+            playerProvider = provider
+            reattachPlayerListener()
         }
     }
 
@@ -183,8 +207,9 @@ object ListenTogetherManager {
      */
     fun detachPlayer() {
         mainHandler.post {
-            exoPlayer?.removeListener(playerListener)
-            exoPlayer = null
+            listenerAttachedTo?.let { it.removeListener(playerListener) }
+            listenerAttachedTo = null
+            playerProvider = null
         }
     }
 
@@ -215,6 +240,7 @@ object ListenTogetherManager {
      * Membuat ruang baru.
      */
     fun createRoom(context: Context) {
+        reattachPlayerListener()
         val prefs = TogetherPreferences(context)
         val rawServerUrl = prefs.serverUrl.ifBlank { TogetherPreferences.DEFAULT_SERVER_URL }
         val validUrlResult = TogetherPreferences.validateServerUrl(rawServerUrl)
@@ -261,7 +287,7 @@ object ListenTogetherManager {
                 var hasLocalOnly = false
 
                 withContext(Dispatchers.Main) {
-                    val p = exoPlayer
+                    val p = current()
                     if (p != null) {
                         val count = p.mediaItemCount
                         val q = mutableListOf<RoomSong>()
@@ -370,6 +396,7 @@ object ListenTogetherManager {
      * Masuk ke ruang yang sudah ada.
      */
     fun joinRoom(context: Context, rawCode: String) {
+        reattachPlayerListener()
         val code = rawCode.trim().uppercase(Locale.ROOT)
         if (code.length != 6) {
             _uiState.update { it.copy(pesanGalat = "Kode ruang tidak valid") }
@@ -524,7 +551,7 @@ object ListenTogetherManager {
                 val expectedPosition = state.positionMs + (nowServer - state.atServerMs).coerceAtLeast(0L)
 
                 withContext(Dispatchers.Main) {
-                    val p = exoPlayer ?: return@withContext
+                    val p = current() ?: return@withContext
                     if (!p.isPlaying) return@withContext
                     val currentPos = p.currentPosition
                     val diff = Math.abs(currentPos - expectedPosition)
@@ -692,7 +719,7 @@ object ListenTogetherManager {
         }
 
         withContext(Dispatchers.Main) {
-            val player = exoPlayer ?: return@withContext
+            val player = current() ?: return@withContext
             applyingRemote = true
 
             try {
@@ -747,7 +774,7 @@ object ListenTogetherManager {
         var hasLocalOnly = false
 
         withContext(Dispatchers.Main) {
-            val p = exoPlayer ?: return@withContext
+            val p = current() ?: return@withContext
             val count = p.mediaItemCount
             val q = mutableListOf<RoomSong>()
             for (i in 0 until count) {
@@ -859,6 +886,10 @@ object ListenTogetherManager {
         driftJob?.cancel()
         debounceSyncJob?.cancel()
         debounceRefetchJob?.cancel()
+
+        // Bersihkan listener: lepas dari pemutar saat Listening Together berakhir.
+        listenerAttachedTo?.let { it.removeListener(playerListener) }
+        listenerAttachedTo = null
 
         _uiState.update {
             TogetherUiState(
