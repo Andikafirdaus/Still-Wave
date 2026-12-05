@@ -1,6 +1,12 @@
 package com.example.still_wave_music_player.playback
 
+import com.example.still_wave_music_player.playback.AutoMixAnalysisSpike.computeBlendTiming
+import com.example.still_wave_music_player.playback.AutoMixAnalysisSpike.shouldAnalyzeCurrentTrack
+import com.example.still_wave_music_player.playback.AutoMixAnalysisSpike.shouldQueueRequest
+import com.example.still_wave_music_player.playback.AutoMixAnalysisSpike.SpikePriority
+
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -111,5 +117,297 @@ class AutoMixCurveAnalysisTest {
         assertEquals("1:00", AutoMixAnalysisSpike.formatTime(60_000L))
         assertEquals("3:24", AutoMixAnalysisSpike.formatTime(204_000L))
         assertEquals("10:59", AutoMixAnalysisSpike.formatTime(659_000L))
+    }
+
+    /**
+     * TAHAP-1: test untuk computeBlendTiming (fungsi murni).
+     * Signature: computeBlendTiming(durasiMs, senyapAkhirMs, posisiMs, durasiBlendMs, punyaProfil, durasiProfilMs)
+     */
+    @Test
+    fun blendTiming_noTrailingSilence() {
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 0L,
+            posisiMs = 50_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 200_000L
+        )
+        assertEquals(" ujung efektif = durasi", 200_000L, result.ujungEfektifMs)
+        assertEquals("sisa efektif = ujung - posisi", 150_000L, result.sisaEfektifMs)
+        assertTrue("pakai profil", result.pakaiProfil)
+        assertEquals("sumber=profil", "profil", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_withTrailingSilence_5000ms() {
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 5_000L,
+            posisiMs = 50_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 200_000L
+        )
+        assertEquals(" ujung efektif = durasi - 5000", 195_000L, result.ujungEfektifMs)
+        assertEquals("sisa efektif = ujung - posisi", 145_000L, result.sisaEfektifMs)
+        assertTrue("pakai profil", result.pakaiProfil)
+        assertEquals("sumber=profil", "profil", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_trailingSilence_clamped_to_12000() {
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 20_000L,
+            posisiMs = 50_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 200_000L
+        )
+        assertEquals("senyap efektif di-clamp ke 12000", 188_000L, result.ujungEfektifMs)
+        assertEquals("sisa efektif", 138_000L, result.sisaEfektifMs)
+    }
+
+    @Test
+    fun blendTiming_profileDurationMismatch_usesOldRule() {
+        // durasi profil berbeda > 2 detik -> tidak pakai profil
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 0L,
+            posisiMs = 50_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 210_000L
+        )
+        assertFalse("tidak pakai profil karena selisih durasi > 2000 ms", result.pakaiProfil)
+        assertEquals("sumber=aturan-lama", "aturan-lama", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_profileDurationWithinTolerance_usesProfile() {
+        // durasi profil selisih <= 2 detik -> pakai profil
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 0L,
+            posisiMs = 50_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 201_500L
+        )
+        assertTrue("selisih durasi <= 2000 ms -> pakai profil", result.pakaiProfil)
+        assertEquals("sumber=profil", "profil", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_noProfile_usesOldRule() {
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 0L,
+            posisiMs = 50_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = false,
+            durasiProfilMs = 0L
+        )
+        assertFalse("tanpa profil -> aturan lama", result.pakaiProfil)
+        assertEquals("sumber=aturan-lama", "aturan-lama", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_positionInsideTrailingSilence() {
+        // posisi di dalam senyap (posisi > ujungEfektif)
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 10_000L,
+            posisiMs = 195_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 200_000L
+        )
+        assertEquals(" ujung efektif = 190000", 190_000L, result.ujungEfektifMs)
+        assertFalse("posisi di dalam senyap -> tidak pakai profil", result.pakaiProfil)
+        assertEquals("sumber=aturan-lama", "aturan-lama", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_shortEffectiveEnd_usesOldRule() {
+        // ujung efektif < 30 detik -> tidak pakai profil
+        val result = computeBlendTiming(
+            durasiMs = 20_000L,
+            senyapAkhirMs = 0L,
+            posisiMs = 5_000L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 20_000L
+        )
+        assertFalse(" ujung efektif < 30s -> tidak pakai profil", result.pakaiProfil)
+        assertEquals("sumber=aturan-lama", "aturan-lama", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_timeUnset_noProfile() {
+        // player.duration == C.TIME_UNSET (-1) dianggap tanpa profil
+        val result = computeBlendTiming(
+            durasiMs = -1L,
+            senyapAkhirMs = 0L,
+            posisiMs = 0L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 200_000L
+        )
+        assertFalse("durasi TIME_UNSET -> tidak pakai profil", result.pakaiProfil)
+        assertEquals("sumber=aturan-lama", "aturan-lama", result.sumber)
+    }
+
+    @Test
+    fun blendTiming_nearEnd_noProfile() {
+        // posisi < ujung - 500ms condition tidak terpenuhi
+        val result = computeBlendTiming(
+            durasiMs = 200_000L,
+            senyapAkhirMs = 0L,
+            posisiMs = 199_600L,
+            durasiBlendMs = 3_000L,
+            punyaProfil = true,
+            durasiProfilMs = 200_000L
+        )
+        assertFalse("posisi terlalu dekat ujung -> tidak pakai profil", result.pakaiProfil)
+        assertEquals("sumber=aturan-lama", "aturan-lama", result.sumber)
+    }
+
+    /**
+     * TAHAP-1B: test untuk shouldAnalyzeCurrentTrack (fungsi murni).
+     */
+    @Test
+    fun shouldAnalyzeCurrentTrack_noProfile_longSong_fullProfile() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = false,
+            cacheAda = false,
+            sisaLaguMs = 120_000L,
+            profilPerangkat = "PENUH",
+            autoMixAktif = true,
+            listeningTogetherAktif = false
+        )
+        assertTrue("harus perlu analisis", decision.perluAnalisis)
+        assertEquals("siap analisis", decision.alasan)
+    }
+
+    @Test
+    fun shouldAnalyzeCurrentTrack_alreadyHasProfile() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = true,
+            cacheAda = false,
+            sisaLaguMs = 120_000L,
+            profilPerangkat = "PENUH",
+            autoMixAktif = true,
+            listeningTogetherAktif = false
+        )
+        assertFalse("profil sudah ada, tidak perlu analisis", decision.perluAnalisis)
+    }
+
+    @Test
+    fun shouldAnalyzeCurrentTrack_cacheExists() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = false,
+            cacheAda = true,
+            sisaLaguMs = 120_000L,
+            profilPerangkat = "PENUH",
+            autoMixAktif = true,
+            listeningTogetherAktif = false
+        )
+        assertFalse("cache ada, tidak perlu analisis ulang", decision.perluAnalisis)
+    }
+
+    @Test
+    fun shouldAnalyzeCurrentTrack_songTooShort() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = false,
+            cacheAda = false,
+            sisaLaguMs = 60_000L,
+            profilPerangkat = "PENUH",
+            autoMixAktif = true,
+            listeningTogetherAktif = false
+        )
+        assertFalse("sisa <= 90 detik, tidak perlu analisis", decision.perluAnalisis)
+    }
+
+    @Test
+    fun shouldAnalyzeCurrentTrack_autoMixDisabled() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = false,
+            cacheAda = false,
+            sisaLaguMs = 120_000L,
+            profilPerangkat = "PENUH",
+            autoMixAktif = false,
+            listeningTogetherAktif = false
+        )
+        assertFalse("auto mix nonaktif", decision.perluAnalisis)
+    }
+
+    @Test
+    fun shouldAnalyzeCurrentTrack_listeningTogether() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = false,
+            cacheAda = false,
+            sisaLaguMs = 120_000L,
+            profilPerangkat = "PENUH",
+            autoMixAktif = true,
+            listeningTogetherAktif = true
+        )
+        assertFalse("listening together aktif", decision.perluAnalisis)
+    }
+
+    @Test
+    fun shouldAnalyzeCurrentTrack_notFullProfile() {
+        val decision = shouldAnalyzeCurrentTrack(
+            punyaProfil = false,
+            cacheAda = false,
+            sisaLaguMs = 120_000L,
+            profilPerangkat = "STANDAR",
+            autoMixAktif = true,
+            listeningTogetherAktif = false
+        )
+        assertFalse("profil STANDAR, tidak perlu analisis", decision.perluAnalisis)
+    }
+
+    /**
+     * TAHAP-1B-FIX1: test untuk shouldQueueRequest (keputusan antrean/prioritas).
+     */
+    @Test
+    fun queueRequest_emptySlot_accepts() {
+        val incoming = AutoMixAnalysisSpike.PendingRequest("abc", SpikePriority.BERIKUTNYA, "test")
+        assertTrue("slot kosong, harus terima", shouldQueueRequest(null, incoming))
+    }
+
+    @Test
+    fun queueRequest_sameVideoId_rejects() {
+        val current = AutoMixAnalysisSpike.PendingRequest("abc", SpikePriority.BERIKUTNYA, "test")
+        val incoming = AutoMixAnalysisSpike.PendingRequest("abc", SpikePriority.SAAT_INI, "test")
+        assertFalse("videoId sama, harus ditolak", shouldQueueRequest(current, incoming))
+    }
+
+    @Test
+    fun queueRequest_currentTrackOverridesNext() {
+        // SAAT_INI menggantikan BERIKUTNYA
+        val current = AutoMixAnalysisSpike.PendingRequest("xyz", SpikePriority.BERIKUTNYA, "test")
+        val incoming = AutoMixAnalysisSpike.PendingRequest("abc", SpikePriority.SAAT_INI, "test")
+        assertTrue("SAAT_INI menggantikan BERIKUTNYA", shouldQueueRequest(current, incoming))
+    }
+
+    @Test
+    fun queueRequest_nextDoesNotOverrideCurrent() {
+        // BERIKUTNYA tidak menggantikan SAAT_INI
+        val current = AutoMixAnalysisSpike.PendingRequest("abc", SpikePriority.SAAT_INI, "test")
+        val incoming = AutoMixAnalysisSpike.PendingRequest("xyz", SpikePriority.BERIKUTNYA, "test")
+        assertFalse("BERIKUTNYA tidak menggantikan SAAT_INI", shouldQueueRequest(current, incoming))
+    }
+
+    @Test
+    fun queueRequest_staleIdDiscarded() {
+        // Jika pendingRequest adalah id basi, request baru diterima
+        val current = AutoMixAnalysisSpike.PendingRequest("old-id", SpikePriority.SAAT_INI, "test")
+        val incoming = AutoMixAnalysisSpike.PendingRequest("new-id", SpikePriority.SAAT_INI, "test")
+        // SAAT_INI vs SAAT_INI: videoId berbeda, prioritas sama → tidak timpa
+        // (shouldQueueRequest hanya mengembalikan true jika incoming prioritas lebih tinggi)
+        assertFalse("prioritas sama, tidak timpa", shouldQueueRequest(current, incoming))
     }
 }

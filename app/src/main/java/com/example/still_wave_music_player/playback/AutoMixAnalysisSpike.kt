@@ -75,7 +75,17 @@ object AutoMixAnalysisSpike {
         val type: String
     )
 
+    /** Ringkasan profil di memori untuk akses cepat tanpa baca file. */
+    internal data class ProfileSummary(
+        val videoId: String,
+        val durationMs: Long,
+        val trailingSilenceMs: Long,
+        val outroMulai6Ms: Long,
+        val type: String
+    )
+
     private val profiles = ConcurrentHashMap<String, AnalysisProfile>()
+    private val profileSummaries = ConcurrentHashMap<String, ProfileSummary>()
     private val introLogged = CopyOnWriteArraySet<String>()
     private val outroLogged = CopyOnWriteArraySet<String>()
 
@@ -90,6 +100,42 @@ object AutoMixAnalysisSpike {
     private var activeConn: HttpURLConnection? = null
     private val counter = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /**
+     * Slot antrean satu request. Hanya ada satu pending request pada satu waktu.
+     * SAAT_INI memiliki prioritas lebih tinggi dari BERIKUTNYA.
+     */
+    enum class SpikePriority { SAAT_INI, BERIKUTNYA }
+
+    internal data class PendingRequest(
+        val videoId: String,
+        val priority: SpikePriority,
+        val caller: String
+    )
+
+    /**
+     * Satu slot antrean. Jika request baru dengan prioritas lebih tinggi datang,
+     * request lama ditimpa. Jika request baru sama atau lebih rendah prioritas,
+     * request lama dipertahankan.
+     */
+    private var pendingRequest: PendingRequest? = null
+
+    /**
+     * Keputusan murni: apakah [incoming] boleh menggantikan [current]?
+     * - SAAT_INI menggantikan BERIKUTNYA
+     * - BERIKUTNYA tidak menggantikan SAAT_INI
+     * - VideoId sama: lewati
+     * @return true jika [incoming] harus disimpan (timpa atau baru)
+     */
+    internal fun shouldQueueRequest(
+        current: PendingRequest?,
+        incoming: PendingRequest
+    ): Boolean {
+        if (current == null) return true
+        if (incoming.videoId == current.videoId) return false // sudah ada yang sama
+        return incoming.priority == SpikePriority.SAAT_INI &&
+            current.priority == SpikePriority.BERIKUTNYA
+    }
+
     /** JobContext per-jobs untuk FIX12. */
     private class JobContext(
         val generation: Long,
@@ -103,7 +149,9 @@ object AutoMixAnalysisSpike {
         nextVideoId: String,
         profile: DevicePerformanceProfile,
         remainingSecondsProvider: (() -> Double)? = null,
-        caller: String = "tak dikenal"
+        caller: String = "tak dikenal",
+        /** Prioritas antrean: SAAT_INI lebih tinggi dari BERIKUTNYA. */
+        priority: SpikePriority = SpikePriority.BERIKUTNYA
     ) {
         if (!SPIKE_A_ENABLED) return
         if (profile != DevicePerformanceProfile.PENUH) {
@@ -113,7 +161,16 @@ object AutoMixAnalysisSpike {
         if (SPIKE_B_ENABLED) {
             loadProfile(context = context, videoId = nextVideoId)?.let {
                 profiles[nextVideoId] = it
+                profileSummaries[nextVideoId] = it.toSummary()
                 Log.d(TAG, "$LOG_PREFIX cache ada $nextVideoId")
+                Log.d(
+                    TAG,
+                    "AUTOMIX SPIKE-B profil $nextVideoId " +
+                        "durasi=${formatTime(it.durationMs)} " +
+                        "senyapAkhir=${it.trailingSilenceMs} " +
+                        "outroMulai6=${formatTime(it.outroMulai6Ms)} " +
+                        "tipe=${it.type}"
+                )
                 return
             }
         }
@@ -139,12 +196,28 @@ object AutoMixAnalysisSpike {
                 Log.d(TAG, "$LOG_PREFIX lewati: sudah berjalan $nextVideoId (dari $caller)")
                 return
             }
-            // Batalkan job lama HANYA jika videoId-nya berbeda.
-            // Job untuk videoId yang sama TIDAK boleh dibatalkan.
-            if (runningJob?.isActive == true && runningVideoId != nextVideoId) {
-                Log.d(TAG, "$LOG_PREFIX batal: digantikan id=${runningVideoId} oleh=$nextVideoId")
-                runningJob?.cancel()
+
+            // Jika job lain sedang berjalan dengan id berbeda:
+            // - JANGAN batalkan job aktif (serialisasi).
+            // - Simpan request ke pendingRequest sesuai prioritas.
+            // - SAAT_INI menggantikan BERIKUTNYA; BERIKUTNYA tidak menggantikan SAAT_INI.
+            if (runningJob?.isActive == true && runningVideoId != null && runningVideoId != nextVideoId) {
+                val incoming = PendingRequest(nextVideoId, priority, caller)
+                if (shouldQueueRequest(pendingRequest, incoming)) {
+                    val ditimpa = pendingRequest?.videoId
+                    pendingRequest = incoming
+                    if (ditimpa != null) {
+                        Log.d(TAG, "$LOG_PREFIX antri: $nextVideoId (SAAT_INI) menimpa pending $ditimpa (dari $caller)")
+                    } else {
+                        Log.d(TAG, "$LOG_PREFIX antri: $nextVideoId menunggu $runningVideoId (dari $caller)")
+                    }
+                } else {
+                    Log.d(TAG, "$LOG_PREFIX ditolak: $nextVideoId menunggu, job $runningVideoId masih berjalan, antrean penuh (dari $caller)")
+                }
+                return
             }
+
+            // Job kosong → jalankan sekarang.
             generation += 1L
             jobGeneration = generation
             cancelReason = ""
@@ -168,18 +241,42 @@ object AutoMixAnalysisSpike {
                 } finally {
                     // BUGFIX FIX12: putuskan HANYA koneksi milik job ini.
                     ctx.conn?.let { runCatching { it.disconnect() } }
+                    var pendingToRun: PendingRequest? = null
                     // Sinkronkan field bersama HANYA jika job ini masih terkini.
-                    synchronized(this) {
+                    // this@AutoMixAnalysisSpike: di dalam s.launch, `this` adalah
+                    // coroutine, bukan objek AutoMixAnalysisSpike.
+                    synchronized(this@AutoMixAnalysisSpike) {
                         if (generation == ctx.generation) {
                             activeConn = null
                             runningVideoId = null
                             runningJob = null
                             currentFile = null
                             cancelled = false
+                            // TAHAP-1B-FIX1: ambil pendingRequest untuk dijalankan setelah
+                            // job ini selesai. Diambil di dalam lock agar atomik.
+                            pendingToRun = pendingRequest
+                            if (pendingToRun != null) pendingRequest = null
                         }
                     }
                     runCatching { ctx.file.delete() }
                     s.cancel()
+                    // Jalankan pendingRequest di luar lock. Menggunakan start() lagi
+                    // tetapi sekarang runningJob sudah null sehingga langsung jalan.
+                    // Jika start() berikutnya masuk ke antrean lagi (job baru lain
+                    // sudah mulai), tidak ada rekursi karena pendingRequest sudah null.
+                    pendingToRun?.let { p ->
+                        kotlinx.coroutines.MainScope().launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                            Log.d(TAG, "$LOG_PREFIX mulai dari antrean: ${p.videoId} (prioritas=${p.priority})")
+                            AutoMixAnalysisSpike.start(
+                                context = context,
+                                nextVideoId = p.videoId,
+                                profile = DevicePerformanceProfile.PENUH,
+                                remainingSecondsProvider = null,
+                                caller = p.caller,
+                                priority = p.priority
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -187,11 +284,14 @@ object AutoMixAnalysisSpike {
 
     fun cancel(reason: String = "transisi") {
         val cancelledId: String?
+        val pendingId: String?
         synchronized(this) {
             cancelReason = reason
             cancelled = true
             cancelledId = runningVideoId
             runningJob?.cancel()
+            pendingId = pendingRequest?.videoId
+            pendingRequest = null
             // BUGFIX FIX11: tidak ada scope bersama yang dibatalkan.
             // Job dibatalkan via runningJob.cancel() saja.
         }
@@ -199,7 +299,7 @@ object AutoMixAnalysisSpike {
         activeConn = null
         currentFile?.let { runCatching { it.delete() } }
         currentFile = null
-        Log.d(TAG, "$LOG_PREFIX batal: $reason id=${cancelledId ?: "?"}")
+        Log.d(TAG, "$LOG_PREFIX batal: $reason id=${cancelledId ?: "?"} pending=${pendingId ?: "tidak ada"}")
     }
 
     /**
@@ -229,6 +329,28 @@ object AutoMixAnalysisSpike {
         if (shouldCancel) {
             Log.d(TAG, "$LOG_PREFIX batal: $reason id=$supersededId expectedNext=$expectedNextId")
             cancel(reason)
+        }
+    }
+
+    /**
+     * Buang pendingRequest yang sudah basi (videoId bukan lagu saat ini
+     * dan bukan lagu berikutnya). Dipanggil dari [MusicService.onMediaItemTransition].
+     */
+    fun clearStalePending(currentTrackId: String?, nextTrackId: String?) {
+        val pending: PendingRequest?
+        synchronized(this@AutoMixAnalysisSpike) {
+            pending = pendingRequest
+        }
+        val p = pending ?: return
+        val stillRelevant = p.videoId == currentTrackId || p.videoId == nextTrackId
+        if (!stillRelevant) {
+            synchronized(this@AutoMixAnalysisSpike) {
+                // Hapus hanya jika belum berubah (atomic check-and-set).
+                if (pendingRequest?.videoId == p.videoId) {
+                    pendingRequest = null
+                }
+            }
+            Log.d(TAG, "$LOG_PREFIX antri dibuang: ${p.videoId} (id basi, current=$currentTrackId next=$nextTrackId)")
         }
     }
 
@@ -323,6 +445,7 @@ object AutoMixAnalysisSpike {
         if (SPIKE_B_ENABLED && dec.curveDb.isNotEmpty()) {
             val profile = analyzeCurve(nextVideoId, dec.durationMs, dec.curveDb)
             profiles[nextVideoId] = profile
+            profileSummaries[nextVideoId] = profile.toSummary()
             saveProfile(context, profile)
             logProfile(profile)
         }
@@ -732,6 +855,91 @@ object AutoMixAnalysisSpike {
 
     internal fun analyzeCurveForTest(id: String, duration: Long, curve: List<Float>): AnalysisProfile =
         analyzeCurve(id, duration, curve)
+
+    /** Ringkasan profil untuk akses cepat di memori. */
+    internal fun AnalysisProfile.toSummary(): ProfileSummary = ProfileSummary(
+        videoId = videoId,
+        durationMs = durationMs,
+        trailingSilenceMs = trailingSilenceMs,
+        outroMulai6Ms = outroMulai6Ms,
+        type = type
+    )
+
+    /** Ambil ringkasan profil dari memori (tanpa baca file). */
+    internal fun getProfileSummary(videoId: String): ProfileSummary? = profileSummaries[videoId]
+
+    /**
+     * TAHAP-1: hitung waktu blend dari ujung efektif (durasi - senyapAkhir).
+     * Fungsi murni, mudah diuji.
+     *
+     * @return BlendTiming(ujungEfektifMs, sisaEfektifMs, pakaiProfil, sumber)
+     */
+    internal data class BlendTiming(
+        val ujungEfektifMs: Long,
+        val sisaEfektifMs: Long,
+        val pakaiProfil: Boolean,
+        val sumber: String
+    )
+
+    /**
+     * Keputusan murni: apakah lagu yang SEDANG diputar perlu dianalisis?
+     *
+     * Syarat:
+     * - profil belum ada di memori (punyaProfil=false)
+     * - cache tidak ada (cacheAda=false)
+     * - sisa lagu > 90 detik
+     * - profil perangkat PENUH
+     * - Auto Mix aktif
+     * - Listening Together tidak aktif
+     */
+    internal data class AnalyzeDecision(
+        val perluAnalisis: Boolean,
+        val alasan: String
+    )
+
+    internal fun shouldAnalyzeCurrentTrack(
+        punyaProfil: Boolean,
+        cacheAda: Boolean,
+        sisaLaguMs: Long,
+        profilPerangkat: String,
+        autoMixAktif: Boolean,
+        listeningTogetherAktif: Boolean
+    ): AnalyzeDecision {
+        if (punyaProfil) return AnalyzeDecision(false, "profil sudah ada di memori")
+        if (cacheAda) return AnalyzeDecision(false, "cache ada, akan dimuat")
+        if (!autoMixAktif) return AnalyzeDecision(false, "auto mix nonaktif")
+        if (listeningTogetherAktif) return AnalyzeDecision(false, "listening together aktif")
+        if (profilPerangkat != "PENUH") return AnalyzeDecision(false, "profil=$profilPerangkat")
+        if (sisaLaguMs <= 90_000L) return AnalyzeDecision(false, "sisa=${sisaLaguMs}ms <= 90000ms")
+        return AnalyzeDecision(true, "siap analisis")
+    }
+
+    internal fun computeBlendTiming(
+        durasiMs: Long,
+        senyapAkhirMs: Long,
+        posisiMs: Long,
+        durasiBlendMs: Long,
+        punyaProfil: Boolean,
+        durasiProfilMs: Long
+    ): BlendTiming {
+        val senyapEfektif = senyapAkhirMs.coerceIn(0L, 12_000L)
+        val ujungEfektif = durasiMs - senyapEfektif
+        val sisaEfektif = ujungEfektif - posisiMs
+        // Pakai profil HANYA bila:
+        // - profil ada,
+        // - durasi profil dan durasi player selisihnya <= 2000 ms,
+        // - ujung efektif >= 30 detik,
+        // - posisi belum memasuki 500 ms terakhir.
+        // TIME_UNSET (durasiMs <= 0) → dianggap tanpa profil.
+        val durasiCocok = punyaProfil &&
+            durasiMs > 0L &&
+            Math.abs(durasiProfilMs - durasiMs) <= 2_000L
+        val pakaiProfil = durasiCocok &&
+            ujungEfektif >= 30_000L &&
+            posisiMs < ujungEfektif - 500L
+        val sumber = if (pakaiProfil) "profil" else "aturan-lama"
+        return BlendTiming(ujungEfektif, sisaEfektif, pakaiProfil, sumber)
+    }
 
     private fun analyzeCurve(id: String, duration: Long, curve: List<Float>): AnalysisProfile {
         val smooth = curve.mapIndexed { i, _ -> curve.subList(maxOf(0, i - SMOOTH_WINDOWS + 1), i + 1).average().toFloat() }

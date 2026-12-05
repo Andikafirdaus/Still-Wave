@@ -382,6 +382,12 @@ class MusicService : MediaSessionService() {
                 )
             }
 
+            // TAHAP-1B-FIX1: buang pendingRequest yang videoId-nya sudah basi.
+            AutoMixAnalysisSpike.clearStalePending(
+                currentTrackId = mediaId,
+                nextTrackId = expectedNextId
+            )
+
             // Saat blend Auto Mix aktif, transisi AUTO internal diabaikan agar
             // tidak membatalkan proses tukar peran. Seek/skip manual tetap membatalkan
             // dengan reset bersih (aturan 4).
@@ -622,6 +628,55 @@ class MusicService : MediaSessionService() {
             Log.d("MusikPlayer", "autoMix prefetch ${videoIds.size} lagu berikutnya")
         }
 
+        // TAHAP-1B: analisis lagu yang SEDANG diputar bila belum berprofil.
+        // Syarat: profil tidak ada di memori, cache tidak ada, sisa > 90 detik,
+        // profil PENUH, Auto Mix aktif, bukan Listening Together.
+        // Urutan: lagu saat ini DULU, baru lagu berikutnya.
+        // Jika ada job aktif, request masuk antrean (tidak membatalkan job lama).
+        if (settingsRepository.autoMixEnabled.value && !ListenTogetherManager.isConnected()) {
+            val currentVideoId = player.currentMediaItem?.mediaId?.let { id ->
+                val uri = player.currentMediaItem?.requestMetadata?.mediaUri
+                    ?: player.currentMediaItem?.localConfiguration?.uri
+                if (uri?.scheme == "ytm") {
+                    uri.host?.takeIf { it.isNotBlank() }
+                        ?: uri.path?.trimStart('/')?.takeIf { it.isNotBlank() }
+                } else null
+            }
+            if (currentVideoId != null) {
+                val currentHasProfile = AutoMixAnalysisSpike.getProfileSummary(currentVideoId) != null
+                val currentRemainingMs: Long = player.duration.let { d ->
+                    if (d <= 0L || d == C.TIME_UNSET) 0L else d - player.currentPosition
+                }
+                val decision = AutoMixAnalysisSpike.shouldAnalyzeCurrentTrack(
+                    punyaProfil = currentHasProfile,
+                    cacheAda = false,
+                    sisaLaguMs = currentRemainingMs,
+                    profilPerangkat = performanceProfile.name,
+                    autoMixAktif = settingsRepository.autoMixEnabled.value,
+                    listeningTogetherAktif = ListenTogetherManager.isConnected()
+                )
+                if (decision.perluAnalisis) {
+                    val remainingSecondsProvider: () -> Double = {
+                        val p = activePlayer
+                        if (p == null) 0.0
+                        else {
+                            val dur = p.duration
+                            if (dur <= 0L || dur == C.TIME_UNSET) 0.0
+                            else ((dur - p.currentPosition).coerceAtLeast(0L) / 1000.0)
+                        }
+                    }
+                    AutoMixAnalysisSpike.start(
+                        this,
+                        currentVideoId,
+                        performanceProfile,
+                        remainingSecondsProvider,
+                        caller = "laguSaatIni",
+                        priority = AutoMixAnalysisSpike.SpikePriority.SAAT_INI
+                    )
+                }
+            }
+        }
+
         // SPIKE-A: ukur kelayakan unduh+decode hanya untuk lagu berikutnya saja
         // (online, Auto Mix aktif, bukan Listening Together). Hanya PENUH yang jalan.
         if (settingsRepository.autoMixEnabled.value && !ListenTogetherManager.isConnected()) {
@@ -802,10 +857,36 @@ class MusicService : MediaSessionService() {
 
     private fun prepareAutoMixStandby(player: ExoPlayer, remainingMs: Long, crossfadeMs: Long) {
         val currentMediaId = player.currentMediaItem?.mediaId
-        if (remainingMs > 15_000L) {
-            logStandbyDiagnostic(currentMediaId, "sisa masih >15 detik")
+
+        // TAHAP-1: ambil ringkasan profil dari memori (tanpa baca file)
+        val summary = AutoMixAnalysisSpike.getProfileSummary(currentMediaId ?: "")
+        val punyaProfil = summary != null
+
+        // Hitung timing berdasarkan ujung efektif
+        val timing = AutoMixAnalysisSpike.computeBlendTiming(
+            durasiMs = player.duration,
+            senyapAkhirMs = summary?.trailingSilenceMs ?: 0L,
+            posisiMs = player.currentPosition,
+            durasiBlendMs = crossfadeMs,
+            punyaProfil = punyaProfil,
+            durasiProfilMs = summary?.durationMs ?: 0L
+        )
+
+        val sisaEfektifMs = timing.sisaEfektifMs
+
+        // Ambang standby: 25 detik hanya bila pakai profil, 15 detik bila aturan lama
+        // (lagu tanpa profil harus persis seperti sebelumnya).
+        val standbyThresholdMs = if (timing.pakaiProfil) 25_000L else 15_000L
+        if (sisaEfektifMs > standbyThresholdMs) {
+            logStandbyDiagnostic(
+                currentMediaId,
+                "sisa efektif masih >${standbyThresholdMs}ms " +
+                    "(sisa=$remainingMs ujungEfektif=${timing.ujungEfektifMs} " +
+                    "senyap=${summary?.trailingSilenceMs} sumber=${timing.sumber})"
+            )
             return
         }
+        
         val nextIndex = player.currentMediaItemIndex + 1
         if (nextIndex >= player.mediaItemCount) {
             logStandbyDiagnostic(currentMediaId, "tidak ada item berikutnya index=$nextIndex count=${player.mediaItemCount}")
@@ -841,15 +922,15 @@ class MusicService : MediaSessionService() {
             logStandbyDiagnostic(currentMediaId, "sudah disiapkan mediaId=${nextItem.mediaId}")
         }
 
-        // Log evaluasi setiap ~1 detik saat sisa <= 15 detik agar tidak banjir.
-        if (!isAlreadyPreparing && remainingMs <= 15_000L && remainingMs % 1_000L < 200L) {
+        // Log evaluasi setiap ~1 detik saat sisa efektif <= ambang standby agar tidak banjir.
+        if (!isAlreadyPreparing && sisaEfektifMs <= standbyThresholdMs && remainingMs % 1_000L < 200L) {
             val controller = transitionController
             Log.d(
                 "MusikPlayer",
-                "AUTOMIX cek: sisa=${remainingMs}ms " +
+                "AUTOMIX cek: sisa=${remainingMs}ms sisaEfektif=${sisaEfektifMs}ms " +
                     "ready=${controller?.isReady == true} " +
                     "state=${controller?.playbackState} " +
-                    "crossfadeMs=${crossfadeMs}"
+                    "crossfadeMs=${crossfadeMs} sumber=${timing.sumber}"
             )
         }
 
@@ -880,8 +961,8 @@ class MusicService : MediaSessionService() {
 
         // Cek mulai blend: berdiri di monitor loop agar dievaluasi ulang
         // setiap putar (setiap 200 ms) sampai deck benar-benar READY.
-        // Mulai saat sisa lagu A <= durasi blend + 1 detik (akibat 2), dan
-        // standby sudah dipersiapkan sejak sisa ~15 detik.
+        // Mulai saat sisa efektif (bila pakai profil) atau sisa file (aturan lama)
+        // <= durasi blend + 1 detik.
         val controller = transitionController
         if (controller == null) {
             logBlendDiagnostic(currentMediaId, "transition controller null")
@@ -893,10 +974,22 @@ class MusicService : MediaSessionService() {
             val deck = controller.player
             if (deck != null) {
                 val startThresholdMs = computeAutoMixBlend(player, deck).durationMs + 1_000L
-                if (remainingMs <= startThresholdMs) {
-                    startAutoMixBlend(player, remainingMs)
+                // Waktu mulai blend memakai sisa efektif bila profil dipakai.
+                val sisaUntukBlend = if (timing.pakaiProfil) timing.sisaEfektifMs else remainingMs
+                if (sisaUntukBlend <= startThresholdMs) {
+                    startAutoMixBlend(
+                        player,
+                        remainingMs,
+                        effectiveRemainingMs = timing.sisaEfektifMs,
+                        trailingSilenceMs = summary?.trailingSilenceMs ?: 0L,
+                        timingSumber = timing.sumber
+                    )
                 } else {
-                    logBlendDiagnostic(currentMediaId, "sisa=${remainingMs}ms belum masuk ambang=${startThresholdMs}ms")
+                    logBlendDiagnostic(
+                        currentMediaId,
+                        "sisa=${remainingMs}ms efektif=${timing.sisaEfektifMs}ms " +
+                            "belum masuk ambang=${startThresholdMs}ms sumber=${timing.sumber}"
+                    )
                 }
             } else {
                 logBlendDiagnostic(currentMediaId, "deck standby null")
@@ -904,7 +997,13 @@ class MusicService : MediaSessionService() {
         }
     }
 
-    private fun startAutoMixBlend(player: ExoPlayer, remainingMs: Long) {
+    private fun startAutoMixBlend(
+        player: ExoPlayer,
+        remainingMs: Long,
+        effectiveRemainingMs: Long = remainingMs,
+        trailingSilenceMs: Long = 0L,
+        timingSumber: String = "aturan-lama"
+    ) {
         val controller = transitionController ?: return
         val deck = controller.player ?: return
         if (!controller.isReady) return
@@ -921,13 +1020,19 @@ class MusicService : MediaSessionService() {
         blendPhase = BlendPhase.SEBELUM_HANDOFF
         blendOldActive = null
         val requested = computeAutoMixBlend(player, deck)
-        // Durasi blend di-limit oleh sisa lagu agar tidak melewati akhir lagu A.
-        val blendMs = requested.durationMs.coerceAtMost(remainingMs.coerceAtLeast(1_000L))
+        // Durasi blend di-limit oleh sisa efektif lagu agar tidak melewati ujung
+        // efektif (durasi - senyap) bila profil dipakai.
+        val sisaUntukLimit = if (timingSumber == "profil") effectiveRemainingMs else remainingMs
+        val blendMs = requested.durationMs.coerceAtMost(sisaUntukLimit.coerceAtLeast(1_000L))
         Log.d(
             "MusikPlayer",
             "AUTOMIX durasi=${blendMs} alasan=${requested.alasan}"
         )
-        Log.d("MusikPlayer", "AUTOMIX blend mulai sisa=${remainingMs}ms blend=${blendMs}ms")
+        Log.d(
+            "MusikPlayer",
+            "AUTOMIX blend mulai sisa=${remainingMs}ms efektif=${effectiveRemainingMs}ms " +
+                "senyap=${trailingSilenceMs}ms sumber=${timingSumber} blend=${blendMs}ms"
+        )
 
         // Jumlah langkah dihitung dari durasi (setiap ~250 ms).
         val steps = (blendMs / 250L).toInt().coerceIn(1, 64)
