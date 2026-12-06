@@ -541,6 +541,12 @@ object AutoMixAnalysisSpike {
                             "pssMB=${"%.2f".format(java.util.Locale.US, memBefore.pssMB)}->" +
                             "${"%.2f".format(java.util.Locale.US, memAfter.pssMB)}"
                     )
+
+                    try {
+                        logBeatGrids(nextVideoId, mergedTimes, res.numFrames, tempo)
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "AUTOMIX SPIKE-C3 grid gagal: ${e.message ?: e.javaClass.simpleName}")
+                    }
                 }
             }
         } catch (e: Throwable) {
@@ -1333,6 +1339,62 @@ object AutoMixAnalysisSpike {
         Log.d(TAG, "$LOG_PREFIX release codec alasan=$why\n$stack")
         runCatching { codec.stop() }
         runCatching { codec.release() }
+    }
+
+    private fun logBeatGrids(
+        videoId: String,
+        times: DoubleArray,
+        numFrames: Int,
+        tempo: BeatPostprocessor.RobustTempo
+    ) {
+        val expectedBpm = tempo.bpm ?: return
+        val durationSec = numFrames / BeatPostprocessor.FRAMES_PER_SECOND
+        val grids = listOf(
+            "seluruh" to BeatGridFitter.fit(times, 0.0, durationSec, expectedBpm),
+            "awal" to BeatGridFitter.fit(times, 0.0, minOf(40.0, durationSec), expectedBpm),
+            "akhir" to BeatGridFitter.fit(times, maxOf(0.0, durationSec - 40.0), durationSec, expectedBpm)
+        )
+        for ((bagian, grid) in grids) {
+            if (grid == null) {
+                Log.d(TAG, "AUTOMIX SPIKE-C3 grid $videoId bagian=$bagian tidak ada")
+            } else {
+                Log.d(
+                    TAG,
+                    "AUTOMIX SPIKE-C3 grid $videoId bagian=$bagian " +
+                        "bpm=${"%.2f".format(java.util.Locale.US, grid.bpm)} " +
+                        "periode=${"%.4f".format(java.util.Locale.US, grid.periodSec)} " +
+                        "fase=${"%.3f".format(java.util.Locale.US, grid.phaseSec)} " +
+                        "dipakai=${grid.beatDipakai}/${grid.beatTotal} " +
+                        "inlier=${"%.2f".format(java.util.Locale.US, grid.inlier)} " +
+                        "isi=${"%.2f".format(java.util.Locale.US, grid.isi)} " +
+                        "rms=${"%.1f".format(java.util.Locale.US, grid.rmsMs)}ms"
+                )
+            }
+        }
+        val awal = grids.first { it.first == "awal" }.second
+        val akhir = grids.first { it.first == "akhir" }.second
+        if (awal != null) {
+            val first = awal.indexNear(0.0)
+            val slots = (0 until 8).map { awal.timeOf(first + it) }
+            Log.d(TAG, "AUTOMIX SPIKE-C3 gridawal $videoId ${slots.joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }}")
+        }
+        if (akhir != null) {
+            val last = akhir.indexNear(durationSec)
+            val slots = (last - 7..last).map { akhir.timeOf(it) }
+            val offsetsMs = slots.mapNotNull { slot ->
+                times.asSequence().filter { abs(it - slot) <= 0.25 }.map { abs(it - slot) * 1000.0 }.minOrNull()
+            }
+            val difference = if (offsetsMs.isEmpty()) "n/a" else "%.1f".format(java.util.Locale.US, offsetsMs.average())
+            Log.d(
+                TAG,
+                "AUTOMIX SPIKE-C3 gridakhir $videoId " +
+                    "${slots.joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }} selisih=$difference"
+            )
+        }
+        val deltaBpm = if (awal != null && akhir != null) awal.bpm - akhir.bpm else null
+        if (deltaBpm != null) {
+            Log.d(TAG, "AUTOMIX SPIKE-C3 selisihBpm $videoId awal-akhir=${"%.2f".format(java.util.Locale.US, deltaBpm)}")
+        }
     }
 
     private fun findBeatGapsLabel(times: DoubleArray): String {
