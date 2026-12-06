@@ -17,6 +17,7 @@ datastore = "1.1.2"
 coil = "2.7.0"
 palette = "1.0.0"
 backdrop = "2.0.0"
+onnxruntime = "1.32.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -66,6 +67,11 @@ androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", versi
 # Source: https://github.com/Kyant0/AndroidLiquidGlass & https://kyant.gitbook.io/backdrop/
 # License: Apache 2.0  |  Requires Android 13 (API 33) for AGSL blur; fallback on older devices
 kyant0-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "backdrop" }
+
+# ONNX Runtime for Android (SPIKE-C2a: Beat This! model inference)
+# Source: https://onnxruntime.ai/
+# License: MIT
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -485,6 +485,68 @@ object AutoMixAnalysisSpike {
             Log.w(TAG, "AUTOMIX SPIKE-C tempo gagal: ${e.message ?: e.javaClass.simpleName}")
         }
 
+        // SPIKE-C2a-5: inferensi Beat This! + postprocessing ketukan (HANYA LOG).
+        try {
+            if (dec.melNumFrames > 0 && !cancelled && ensureActive(ctx)) {
+                val memBefore = BeatModel.snapshotMem()
+                val res = BeatModel.analyze(
+                    context = context.applicationContext,
+                    melFrames = dec.melFrames,
+                    numFrames = dec.melNumFrames
+                ) { cancelled || !ensureActive(ctx) }
+                val memAfter = BeatModel.snapshotMem()
+                if (res != null) {
+                    val rawTimes = DoubleArray(res.beatFrames.size) {
+                        res.beatFrames[it] / BeatPostprocessor.FRAMES_PER_SECOND
+                    }
+                    val mergedTimes = BeatPostprocessor.mergeCloseBeats(rawTimes)
+                    val tempo = BeatPostprocessor.robustTempo(mergedTimes)
+
+                    val bpmLabel = tempo.bpm?.let { "%.2f".format(java.util.Locale.US, it) } ?: "null"
+                    val cakupanLabel = "%.2f".format(java.util.Locale.US, tempo.cakupan)
+                    val awalLabel = if (mergedTimes.isNotEmpty()) {
+                        "%.2f".format(java.util.Locale.US, mergedTimes.first())
+                    } else {
+                        "null"
+                    }
+                    val akhirLabel = if (mergedTimes.isNotEmpty()) {
+                        "%.2f".format(java.util.Locale.US, mergedTimes.last())
+                    } else {
+                        "null"
+                    }
+
+                    Log.d(
+                        TAG,
+                        "AUTOMIX SPIKE-C2 beat $nextVideoId frame=${res.numFrames} " +
+                            "potongan=${res.windows} melMs=${dec.melMs} inferMs=${res.inferTimeMs} " +
+                            "beat=${mergedTimes.size} bpm=$bpmLabel dipakai=${tempo.dipakai} " +
+                            "cakupan=$cakupanLabel awal=$awalLabel akhir=$akhirLabel"
+                    )
+
+                    val beatAwalStr = if (mergedTimes.isEmpty()) "kosong" else mergedTimes.take(10)
+                        .joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }
+                    val beatAkhirStr = if (mergedTimes.isEmpty()) "kosong" else mergedTimes.takeLast(10)
+                        .joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }
+                    Log.d(TAG, "AUTOMIX SPIKE-C2 beatawal $nextVideoId $beatAwalStr")
+                    Log.d(TAG, "AUTOMIX SPIKE-C2 beatakhir $nextVideoId $beatAkhirStr")
+
+                    val celahStr = findBeatGapsLabel(mergedTimes)
+                    Log.d(TAG, "AUTOMIX SPIKE-C2 celah $nextVideoId $celahStr")
+
+                    Log.d(
+                        TAG,
+                        "AUTOMIX SPIKE-C2 mem $nextVideoId " +
+                            "nativeMB=${"%.2f".format(java.util.Locale.US, memBefore.nativeMB)}->" +
+                            "${"%.2f".format(java.util.Locale.US, memAfter.nativeMB)} " +
+                            "pssMB=${"%.2f".format(java.util.Locale.US, memBefore.pssMB)}->" +
+                            "${"%.2f".format(java.util.Locale.US, memAfter.pssMB)}"
+                    )
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "AUTOMIX SPIKE-C2 beat gagal: ${e.message ?: e.javaClass.simpleName}")
+        }
+
         runCatching { file.delete() }
         currentFile = null
 
@@ -736,6 +798,15 @@ object AutoMixAnalysisSpike {
         // tanpa decode ulang. Menghasilkan kurva dB halus untuk TempoEstimator.
         val TEMPO_HOP = 512
         val tempoCollector = HopEnergyCollector(TEMPO_HOP)
+        // SPIKE-C2a-5: streaming resampler + log-mel pada pass decode yang sama.
+        var streamingResampler: StreamingResampler? = null
+        var streamingLogMel: StreamingLogMel? = null
+        var melUnsupported = false
+        var melNano = 0L
+        // SPIKE-C2a-6: statistik skala audio mono yang masuk ke resampler.
+        var audioSampleCount = 0L
+        var audioSumSq = 0.0
+        var audioPeak = 0.0f
         return try {
             extractor = MediaExtractor()
             runCatching { extractor!!.setDataSource(file.absolutePath) }
@@ -871,7 +942,45 @@ object AutoMixAnalysisSpike {
                                     outBuffer, info.offset, size,
                                     curveChannels.coerceAtLeast(1), curveBytes
                                 )
-                                if (mono.isNotEmpty()) tempoCollector.add(mono)
+                                if (mono.isNotEmpty()) {
+                                    tempoCollector.add(mono)
+                                    if (BeatModel.DEBUG_DUMP) {
+                                        for (s in mono) {
+                                            val absS = abs(s.toFloat())
+                                            if (absS > audioPeak) audioPeak = absS
+                                            audioSumSq += s * s
+                                        }
+                                        audioSampleCount += mono.size
+                                    }
+                                    // SPIKE-C2a-5: ubah mono ke FloatArray -> StreamingResampler -> StreamingLogMel.
+                                    if (!melUnsupported) {
+                                        val tMel0 = System.nanoTime()
+                                        try {
+                                            if (streamingResampler == null) {
+                                                val srNow = curveRate
+                                                try {
+                                                    streamingResampler = StreamingResampler(srNow)
+                                                    streamingLogMel = StreamingLogMel()
+                                                } catch (e: IllegalArgumentException) {
+                                                    melUnsupported = true
+                                                    Log.d(TAG, "AUTOMIX SPIKE-C2 dilewati: laju $srNow tidak didukung")
+                                                }
+                                            }
+                                            val r = streamingResampler
+                                            val m = streamingLogMel
+                                            if (r != null && m != null) {
+                                                val monoFloat = FloatArray(mono.size) { idx -> mono[idx].toFloat() }
+                                                val resChunk = r.process(monoFloat)
+                                                if (resChunk.isNotEmpty()) m.push(resChunk)
+                                            }
+                                        } catch (e: Throwable) {
+                                            melUnsupported = true
+                                            Log.w(TAG, "AUTOMIX SPIKE-C2 mel chunk gagal: ${e.message ?: e.javaClass.simpleName}")
+                                        } finally {
+                                            melNano += System.nanoTime() - tMel0
+                                        }
+                                    }
+                                }
                             } catch (e: Throwable) {
                                 Log.w(TAG, "$LOG_PREFIX SPIKE-C tempo mono-mix gagal: ${e.message ?: e.javaClass.simpleName}")
                             }
@@ -904,6 +1013,24 @@ object AutoMixAnalysisSpike {
                 Log.d(TAG, "$LOG_PREFIX decode dibatalkan (batal: $cancelReason), tahapTerakhir=$lastStage")
                 return null
             }
+            var melFrames = FloatArray(0)
+            var melNumFrames = 0
+            if (!melUnsupported && streamingResampler != null && streamingLogMel != null) {
+                val tMelEnd0 = System.nanoTime()
+                try {
+                    val tail = streamingResampler!!.finish()
+                    if (tail.isNotEmpty()) streamingLogMel!!.push(tail)
+                    streamingLogMel!!.finish()
+                    melFrames = streamingLogMel!!.frames()
+                    melNumFrames = melFrames.size / LogMelSpectrogram.N_MELS
+                } catch (e: Throwable) {
+                    Log.w(TAG, "AUTOMIX SPIKE-C2 mel finish gagal: ${e.message ?: e.javaClass.simpleName}")
+                    melFrames = FloatArray(0)
+                    melNumFrames = 0
+                } finally {
+                    melNano += System.nanoTime() - tMelEnd0
+                }
+            }
             DecodeStats(
                 ms = System.currentTimeMillis() - start,
                 frames = frames,
@@ -914,7 +1041,13 @@ object AutoMixAnalysisSpike {
                 outputBuffers = outputBuffers,
                 curveDb = curve,
                 tempoDb = tempoCollector.finish(),
-                tempoHopSamples = TEMPO_HOP
+                tempoHopSamples = TEMPO_HOP,
+                melFrames = melFrames,
+                melNumFrames = melNumFrames,
+                melMs = melNano / 1_000_000L,
+                audioSampleCount = audioSampleCount,
+                audioRms = if (audioSampleCount > 0L) sqrt(audioSumSq / audioSampleCount) else 0.0,
+                audioPeak = audioPeak
             )
         } catch (e: Throwable) {
             Log.w(TAG, "$LOG_PREFIX decode error (tahapTerakhir=$lastStage): ${e.message ?: e.javaClass.simpleName}", e)
@@ -1202,6 +1335,52 @@ object AutoMixAnalysisSpike {
         runCatching { codec.release() }
     }
 
+    private fun findBeatGapsLabel(times: DoubleArray): String {
+        if (times.size < 2) return "tidak ada"
+        val intervals = DoubleArray(times.size - 1) { i -> times[i + 1] - times[i] }
+        val sortedDt = intervals.copyOf().apply { sort() }
+        val mid = sortedDt.size / 2
+        val medianDt = if (sortedDt.size % 2 == 1) {
+            sortedDt[mid]
+        } else {
+            (sortedDt[mid - 1] + sortedDt[mid]) / 2.0
+        }
+        val threshold = 1.5 * medianDt
+        val gaps = ArrayList<String>(10)
+        for (i in intervals.indices) {
+            if (intervals[i] > threshold) {
+                gaps.add(
+                    "${"%.2f".format(java.util.Locale.US, times[i])}-" +
+                        "${"%.2f".format(java.util.Locale.US, times[i + 1])}"
+                )
+                if (gaps.size >= 10) break
+            }
+        }
+        return if (gaps.isEmpty()) "tidak ada" else gaps.joinToString(" ")
+    }
+
+    private fun logTimeChunks(prefix: String, videoId: String, times: DoubleArray) {
+        if (times.isEmpty()) {
+            Log.d(TAG, "AUTOMIX SPIKE-C2 $prefix $videoId 0 kosong")
+            return
+        }
+        val perLine = 40
+        var row = 0
+        var idx = 0
+        while (idx < times.size) {
+            val end = minOf(times.size, idx + perLine)
+            val sb = StringBuilder()
+            for (k in idx until end) {
+                if (k > idx) sb.append(' ')
+                sb.append("%.2f".format(java.util.Locale.US, times[k]))
+            }
+            val line = "AUTOMIX SPIKE-C2 $prefix $videoId $row $sb"
+            Log.d(TAG, if (line.length <= 3400) line else line.substring(0, 3400))
+            row++
+            idx = end
+        }
+    }
+
     private class DecodeStats(
         val ms: Long,
         val frames: Long,
@@ -1213,6 +1392,14 @@ object AutoMixAnalysisSpike {
         val curveDb: List<Float> = emptyList(),
         // SPIKE-C1b: kurva energi 512-sampel (mono) untuk TempoEstimator.
         val tempoDb: FloatArray = FloatArray(0),
-        val tempoHopSamples: Int = 0
+        val tempoHopSamples: Int = 0,
+        // SPIKE-C2a-5: fitur log-mel 128-bin (50 fps) untuk BeatModel.
+        val melFrames: FloatArray = FloatArray(0),
+        val melNumFrames: Int = 0,
+        val melMs: Long = 0L,
+        // SPIKE-C2a-6: statistik skala audio mono.
+        val audioSampleCount: Long = 0L,
+        val audioRms: Double = 0.0,
+        val audioPeak: Float = 0.0f
     )
 }
