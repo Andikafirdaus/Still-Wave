@@ -457,6 +457,34 @@ object AutoMixAnalysisSpike {
                 "channels=${dec.channels} faktor=${factor}x " +
                 "totalOutputBytes=${dec.totalOutputBytes} outputBuffers=${dec.outputBuffers}"
         )
+
+        // SPIKE-C1b: ukur tebakan tempo dari kurva energi halus (HANYA LOG).
+        // Semua dibungkus try/catch agar kegagalan tidak menggagalkan Spike B.
+        try {
+            val hopSamples = dec.tempoHopSamples
+            val tempoDb = dec.tempoDb
+            val sr = dec.sampleRate
+            if (hopSamples > 0 && tempoDb.size > 0 && sr > 0) {
+                val hopSeconds = hopSamples.toDouble() / sr
+                val dataSeconds = tempoDb.size * hopSeconds
+                val tResult = TempoEstimator.estimateTempo(tempoDb, hopSeconds)
+                val bpmLabel = tResult.bpm?.let { "%.1f".format(it) } ?: "null"
+                Log.d(
+                    TAG,
+                    "AUTOMIX SPIKE-C tempo $nextVideoId " +
+                        "bpm=$bpmLabel keyakinan=${"%.3f".format(tResult.confidence)} " +
+                        "hop=${"%.3f".format(hopSeconds)} data=${"%.1f".format(dataSeconds)}"
+                )
+                val peaks = TempoEstimator.topPeaks(tempoDb, hopSeconds, 5)
+                val peakLabel = if (peaks.isEmpty()) "kosong" else peaks.joinToString(" ") {
+                    "${"%.1f".format(it.bpm)}:${"%.3f".format(it.normStrength)}"
+                }
+                Log.d(TAG, "AUTOMIX SPIKE-C puncak $nextVideoId $peakLabel")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "AUTOMIX SPIKE-C tempo gagal: ${e.message ?: e.javaClass.simpleName}")
+        }
+
         runCatching { file.delete() }
         currentFile = null
 
@@ -655,6 +683,37 @@ object AutoMixAnalysisSpike {
         }
     }
 
+    /**
+     * SPIKE-C1b: akumulator energi 512-sampel (hop) dari PCM, mono-mix,
+     * pada pass decode yang sama. Tidak menyentuh kurva RMS Spike B.
+     * Mengembalikan [tempoFrames] (kurva dB) saat decode selesai.
+     */
+    private class HopEnergyCollector(private val hop: Int) {
+        private val raw = DoubleArray(hop)
+        private var count = 0
+        val frames = ArrayList<Float>()
+
+        /** Tambah segmen mono-mixed [mono] ke akumulator. */
+        fun add(mono: DoubleArray) {
+            for (s in mono) {
+                raw[count] = s
+                count++
+                if (count == hop) {
+                    var sumSq = 0.0
+                    for (i in 0 until hop) {
+                        val v = raw[i]
+                        sumSq += v * v
+                    }
+                    val rms = Math.sqrt(sumSq / hop)
+                    frames.add((20.0 * Math.log10(rms.coerceAtLeast(1e-9))).toFloat())
+                    count = 0
+                }
+            }
+        }
+
+        fun finish(): FloatArray = frames.toFloatArray()
+    }
+
     private fun decodeStats(file: File, ctx: JobContext): DecodeStats? {
         val start = System.currentTimeMillis()
         var extractor: MediaExtractor? = null
@@ -673,6 +732,10 @@ object AutoMixAnalysisSpike {
         var curveRate = 48_000
         var curveChannels = 2
         var curveBytes = 2
+        // SPIKE-C1b: pengumpul energi 512-sampel (hop) pada pass yang sama,
+        // tanpa decode ulang. Menghasilkan kurva dB halus untuk TempoEstimator.
+        val TEMPO_HOP = 512
+        val tempoCollector = HopEnergyCollector(TEMPO_HOP)
         return try {
             extractor = MediaExtractor()
             runCatching { extractor!!.setDataSource(file.absolutePath) }
@@ -802,6 +865,16 @@ object AutoMixAnalysisSpike {
                                 windowFramesRef,
                                 curve
                             )
+                            // SPIKE-C1b: mono-mix chunk yang sama, kumpulkan energi 512-hop.
+                            try {
+                                val mono = TempoEstimator.monoMix(
+                                    outBuffer, info.offset, size,
+                                    curveChannels.coerceAtLeast(1), curveBytes
+                                )
+                                if (mono.isNotEmpty()) tempoCollector.add(mono)
+                            } catch (e: Throwable) {
+                                Log.w(TAG, "$LOG_PREFIX SPIKE-C tempo mono-mix gagal: ${e.message ?: e.javaClass.simpleName}")
+                            }
                             frames += size / (bytesPerPcmSample * channels.coerceAtLeast(1))
                         }
                         if (size > 0) {
@@ -839,7 +912,9 @@ object AutoMixAnalysisSpike {
                 channels = channels,
                 totalOutputBytes = totalOutputBytes,
                 outputBuffers = outputBuffers,
-                curveDb = curve
+                curveDb = curve,
+                tempoDb = tempoCollector.finish(),
+                tempoHopSamples = TEMPO_HOP
             )
         } catch (e: Throwable) {
             Log.w(TAG, "$LOG_PREFIX decode error (tahapTerakhir=$lastStage): ${e.message ?: e.javaClass.simpleName}", e)
@@ -1135,6 +1210,9 @@ object AutoMixAnalysisSpike {
         val channels: Int,
         val totalOutputBytes: Long = 0L,
         val outputBuffers: Long = 0L,
-        val curveDb: List<Float> = emptyList()
+        val curveDb: List<Float> = emptyList(),
+        // SPIKE-C1b: kurva energi 512-sampel (mono) untuk TempoEstimator.
+        val tempoDb: FloatArray = FloatArray(0),
+        val tempoHopSamples: Int = 0
     )
 }
