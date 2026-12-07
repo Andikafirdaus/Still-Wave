@@ -1027,6 +1027,8 @@ object AutoMixAnalysisSpike {
     /** Ambil ringkasan profil dari memori (tanpa baca file). */
     internal fun getProfileSummary(videoId: String): ProfileSummary? = profileSummaries[videoId]
 
+    internal fun getBeatProfile(videoId: String): BeatProfile? = profiles[videoId]?.beat
+
     /**
      * TAHAP-1: hitung waktu blend dari ujung efektif (durasi - senyapAkhir).
      * Fungsi murni, mudah diuji.

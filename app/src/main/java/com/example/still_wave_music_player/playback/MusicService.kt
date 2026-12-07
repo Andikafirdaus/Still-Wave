@@ -1039,6 +1039,26 @@ class MusicService : MediaSessionService() {
         val stepMs = (blendMs / steps).coerceAtLeast(10L)
         val startVolume = player.volume
 
+        try {
+            val idA = player.currentMediaItem?.mediaId ?: ""
+            val idB = deck.currentMediaItem?.mediaId ?: ""
+            val aGrid = AutoMixAnalysisSpike.getBeatProfile(idA)?.akhir
+            val bGrid = AutoMixAnalysisSpike.getBeatProfile(idB)?.awal
+            val posA = player.currentPosition
+            val plan = BeatAligner.plan(aGrid, bGrid, posA, blendMs)
+            Log.d(
+                "MusikPlayer",
+                "AUTOMIX SPIKE-C4 rencana A=$idA B=$idB sejajar=${plan.sejajar} alasan=${plan.alasan} " +
+                    "posA=$posA blend=$blendMs geser=${plan.geserMs} targetA=${plan.targetPosAMs} " +
+                    "ketukA=${"%.3f".format(java.util.Locale.US, plan.ketukASec)} " +
+                    "ketukB=${"%.3f".format(java.util.Locale.US, plan.ketukBSec)} " +
+                    "selisihBpm=${"%.1f".format(java.util.Locale.US, plan.selisihBpmPersen)}% " +
+                    "geseranUjung=${"%.0f".format(java.util.Locale.US, plan.geseranUjungMs)}"
+            )
+        } catch (e: Throwable) {
+            Log.w("MusikPlayer", "AUTOMIX SPIKE-C4 rencana gagal: ${e.message ?: e.javaClass.simpleName}")
+        }
+
         controller.playFromZero()
 
         // Bass swap EQ hanya untuk blend dua pemutar. Jika gagal, blend tetap jalan.
