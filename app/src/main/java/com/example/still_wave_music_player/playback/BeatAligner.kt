@@ -25,6 +25,13 @@ object BeatAligner {
     const val DIPAKAI_MIN = 20
     const val TEMPO_BEDA_MAKS = 0.04
 
+    fun cukupWaktu(
+        geserMs: Long,
+        blendMs: Long,
+        sisaUntukLimitMs: Long,
+        marginMs: Long = 100L
+    ): Boolean = geserMs + blendMs <= sisaUntukLimitMs - marginMs
+
     fun plan(aGrid: BeatGrid?, bGrid: BeatGrid?, aPosMs: Long, blendMs: Long): AlignPlan {
         fun failed(reason: String) = AlignPlan(false, reason, 0L, 0L, 0.0, 0.0, 0L, 0.0, 0.0)
         if (aGrid == null) return failed("grid A tidak ada")

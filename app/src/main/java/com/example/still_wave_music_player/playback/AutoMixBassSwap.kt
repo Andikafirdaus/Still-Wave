@@ -32,26 +32,21 @@ object AutoMixBassSwap {
     ) {
         val sessionId: Int = player.audioSessionId
 
-        fun setSwap(progressOut: Float, progressIn: Float) {
-            val incomingProgress = progressIn.coerceIn(0f, 1f)
-            setBands(bassBands, BASS_TARGET_MB.toFloat(), progressOut, incomingProgress)
-            setBands(midBands, MID_TARGET_MB.toFloat(), progressOut, incomingProgress)
-            setBands(highBands, HIGH_TARGET_MB.toFloat(), progressOut, incomingProgress)
+        fun setSwap(incoming: Boolean, progress: Float) {
+            setBands(bassBands, BASS_TARGET_MB.toFloat(), incoming, progress)
+            setBands(midBands, MID_TARGET_MB.toFloat(), incoming, progress)
+            setBands(highBands, HIGH_TARGET_MB.toFloat(), incoming, progress)
         }
 
         private fun setBands(
             bands: IntArray,
-            outgoingTarget: Float,
-            outgoingProgress: Float,
-            incomingProgress: Float
+            targetMb: Float,
+            incoming: Boolean,
+            progress: Float
         ) {
+            val level = levelMb(targetMb, incoming, progress)
             bands.forEach { band ->
-                val target = if (incomingProgress > 0f) {
-                    outgoingTarget * (1f - incomingProgress)
-                } else {
-                    outgoingTarget * outgoingProgress
-                }
-                setBand(band, target)
+                setBand(band, level)
             }
         }
 
@@ -89,6 +84,7 @@ object AutoMixBassSwap {
                 TAG,
                 "AUTOMIX EQ swap mulai bass=${outDeck.bassBands.joinToString()} tengah=${outDeck.midBands.joinToString()} atas=${outDeck.highBands.joinToString()}"
             )
+            update(outDeck, inDeck, 0f)
             outDeck to inDeck
         } catch (error: Throwable) {
             Log.d(TAG, "AUTOMIX EQ bass swap dilewati: ${error.javaClass.simpleName}")
@@ -129,11 +125,16 @@ object AutoMixBassSwap {
         return Deck(player, equalizer, bassBands, midBands, highBands, range[0], range[1])
     }
 
-    fun update(outDeck: Deck, inDeck: Deck, progress: Float) {
+    fun levelMb(targetMb: Float, incoming: Boolean, progress: Float): Float {
         val p = progress.coerceIn(0f, 1f)
+        if (!incoming) return targetMb * p
         val inProgress = ((p - INCOMING_FULL_PROGRESS) / (1f - INCOMING_FULL_PROGRESS)).coerceIn(0f, 1f)
-        outDeck.setSwap(p, 0f)
-        inDeck.setSwap(0f, inProgress)
+        return targetMb * (1f - inProgress)
+    }
+
+    fun update(outDeck: Deck, inDeck: Deck, progress: Float) {
+        outDeck.setSwap(incoming = false, progress = progress)
+        inDeck.setSwap(incoming = true, progress = progress)
     }
 
     fun finish(outDeck: Deck, inDeck: Deck) {

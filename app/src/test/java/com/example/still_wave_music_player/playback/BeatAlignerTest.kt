@@ -163,4 +163,14 @@ class BeatAlignerTest {
         val second = BeatAligner.plan(a, b, 171_500L, 8_000L)
         assertEquals(first, second)
     }
+
+    @Test
+    fun cukupWaktuRespectsExactBelowAndAboveBoundary() {
+        // geserMs + blendMs == sisaUntukLimitMs - marginMs (batas tepat -> true)
+        assertTrue(BeatAligner.cukupWaktu(geserMs = 400L, blendMs = 6_000L, sisaUntukLimitMs = 6_500L, marginMs = 100L))
+        // Di bawah batas (lebih banyak sisa waktu -> true)
+        assertTrue(BeatAligner.cukupWaktu(geserMs = 399L, blendMs = 6_000L, sisaUntukLimitMs = 6_500L, marginMs = 100L))
+        // Di atas batas (melewati margin -> false)
+        assertFalse(BeatAligner.cukupWaktu(geserMs = 401L, blendMs = 6_000L, sisaUntukLimitMs = 6_500L, marginMs = 100L))
+    }
 }
