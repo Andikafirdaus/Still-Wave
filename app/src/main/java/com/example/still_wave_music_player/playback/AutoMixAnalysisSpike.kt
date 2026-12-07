@@ -53,7 +53,7 @@ object AutoMixAnalysisSpike {
      */
     const val DOWNLOAD_MODE_RANGE = true
     const val SPIKE_B_ENABLED = true
-    private const val ANALYSIS_VERSION = 3
+    private const val ANALYSIS_VERSION = 4
     private const val OUTRO_THRESHOLD_6_DB = 6f
     private const val OUTRO_THRESHOLD_12_DB = 12f
     private const val WINDOW_MS = 100L
@@ -72,7 +72,8 @@ object AutoMixAnalysisSpike {
         /** Ambang ref-6 dB (lebih cepat dari outroStartMs). Nilai utama untuk "outro tercapai". */
         val outroMulai6Ms: Long,
         val trailingSilenceMs: Long,
-        val type: String
+        val type: String,
+        val beat: BeatProfile? = null
     )
 
     /** Ringkasan profil di memori untuk akses cepat tanpa baca file. */
@@ -171,6 +172,7 @@ object AutoMixAnalysisSpike {
                         "outroMulai6=${formatTime(it.outroMulai6Ms)} " +
                         "tipe=${it.type}"
                 )
+                logCacheHitBeat(nextVideoId, it.beat)
                 return
             }
         }
@@ -437,17 +439,26 @@ object AutoMixAnalysisSpike {
             }
             return
         }
-        // BUGFIX FIX12: generation guard sebelum simpan cache.
+        // BUGFIX FIX12: generation guard sebelum analisis ketukan & simpan cache.
+        if (!ensureActive(ctx)) {
+            Log.d(TAG, "$LOG_PREFIX batal: basi di simpan cache id=$nextVideoId")
+            return
+        }
+        // SPIKE-C2/C3: analisis ketukan + kisi dijalankan SEBELUM profil ditulis ke cache.
+        val beatProfile: BeatProfile? = analyzeBeatSection(context, ctx, dec, nextVideoId)
+
         if (!ensureActive(ctx)) {
             Log.d(TAG, "$LOG_PREFIX batal: basi di simpan cache id=$nextVideoId")
             return
         }
         if (SPIKE_B_ENABLED && dec.curveDb.isNotEmpty()) {
             val profile = analyzeCurve(nextVideoId, dec.durationMs, dec.curveDb)
+                .copy(beat = beatProfile)
             profiles[nextVideoId] = profile
             profileSummaries[nextVideoId] = profile.toSummary()
             saveProfile(context, profile)
             logProfile(profile)
+            logSimpanBeat(nextVideoId, beatProfile)
         }
         val factor = if (dec.ms > 0) "%.1f".format(dec.durationMs / dec.ms.toDouble()) else "?"
         Log.d(
@@ -483,74 +494,6 @@ object AutoMixAnalysisSpike {
             }
         } catch (e: Throwable) {
             Log.w(TAG, "AUTOMIX SPIKE-C tempo gagal: ${e.message ?: e.javaClass.simpleName}")
-        }
-
-        // SPIKE-C2a-5: inferensi Beat This! + postprocessing ketukan (HANYA LOG).
-        try {
-            if (dec.melNumFrames > 0 && !cancelled && ensureActive(ctx)) {
-                val memBefore = BeatModel.snapshotMem()
-                val res = BeatModel.analyze(
-                    context = context.applicationContext,
-                    melFrames = dec.melFrames,
-                    numFrames = dec.melNumFrames
-                ) { cancelled || !ensureActive(ctx) }
-                val memAfter = BeatModel.snapshotMem()
-                if (res != null) {
-                    val rawTimes = DoubleArray(res.beatFrames.size) {
-                        res.beatFrames[it] / BeatPostprocessor.FRAMES_PER_SECOND
-                    }
-                    val mergedTimes = BeatPostprocessor.mergeCloseBeats(rawTimes)
-                    val tempo = BeatPostprocessor.robustTempo(mergedTimes)
-
-                    val bpmLabel = tempo.bpm?.let { "%.2f".format(java.util.Locale.US, it) } ?: "null"
-                    val cakupanLabel = "%.2f".format(java.util.Locale.US, tempo.cakupan)
-                    val awalLabel = if (mergedTimes.isNotEmpty()) {
-                        "%.2f".format(java.util.Locale.US, mergedTimes.first())
-                    } else {
-                        "null"
-                    }
-                    val akhirLabel = if (mergedTimes.isNotEmpty()) {
-                        "%.2f".format(java.util.Locale.US, mergedTimes.last())
-                    } else {
-                        "null"
-                    }
-
-                    Log.d(
-                        TAG,
-                        "AUTOMIX SPIKE-C2 beat $nextVideoId frame=${res.numFrames} " +
-                            "potongan=${res.windows} melMs=${dec.melMs} inferMs=${res.inferTimeMs} " +
-                            "beat=${mergedTimes.size} bpm=$bpmLabel dipakai=${tempo.dipakai} " +
-                            "cakupan=$cakupanLabel awal=$awalLabel akhir=$akhirLabel"
-                    )
-
-                    val beatAwalStr = if (mergedTimes.isEmpty()) "kosong" else mergedTimes.take(10)
-                        .joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }
-                    val beatAkhirStr = if (mergedTimes.isEmpty()) "kosong" else mergedTimes.takeLast(10)
-                        .joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }
-                    Log.d(TAG, "AUTOMIX SPIKE-C2 beatawal $nextVideoId $beatAwalStr")
-                    Log.d(TAG, "AUTOMIX SPIKE-C2 beatakhir $nextVideoId $beatAkhirStr")
-
-                    val celahStr = findBeatGapsLabel(mergedTimes)
-                    Log.d(TAG, "AUTOMIX SPIKE-C2 celah $nextVideoId $celahStr")
-
-                    Log.d(
-                        TAG,
-                        "AUTOMIX SPIKE-C2 mem $nextVideoId " +
-                            "nativeMB=${"%.2f".format(java.util.Locale.US, memBefore.nativeMB)}->" +
-                            "${"%.2f".format(java.util.Locale.US, memAfter.nativeMB)} " +
-                            "pssMB=${"%.2f".format(java.util.Locale.US, memBefore.pssMB)}->" +
-                            "${"%.2f".format(java.util.Locale.US, memAfter.pssMB)}"
-                    )
-
-                    try {
-                        logBeatGrids(nextVideoId, mergedTimes, res.numFrames, tempo)
-                    } catch (e: Throwable) {
-                        Log.w(TAG, "AUTOMIX SPIKE-C3 grid gagal: ${e.message ?: e.javaClass.simpleName}")
-                    }
-                }
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "AUTOMIX SPIKE-C2 beat gagal: ${e.message ?: e.javaClass.simpleName}")
         }
 
         runCatching { file.delete() }
@@ -1067,6 +1010,8 @@ object AutoMixAnalysisSpike {
         }
     }
 
+    internal fun analysisVersionForTest(): Int = ANALYSIS_VERSION
+
     internal fun analyzeCurveForTest(id: String, duration: Long, curve: List<Float>): AnalysisProfile =
         analyzeCurve(id, duration, curve)
 
@@ -1267,20 +1212,52 @@ object AutoMixAnalysisSpike {
         if (p.outroMulai6Ms > 0 && positionMs >= p.outroMulai6Ms && outroLogged.add(mediaId)) Log.d(TAG, "AUTOMIX SPIKE-B outro tercapai $mediaId pos=${formatTime(positionMs)} sisa=${((p.durationMs - positionMs).coerceAtLeast(0L) / 1000)}")
     }
 
+    internal fun encodeProfileJson(p: AnalysisProfile): JSONObject = JSONObject().apply {
+        put("v", ANALYSIS_VERSION)
+        put("durasiMs", p.durationMs)
+        put("windowMs", WINDOW_MS)
+        put("curve", JSONArray(p.smoothDbX10))
+        put("introEndMs", p.introEndMs)
+        put("outroStartMs", p.outroStartMs)
+        put("outroMulai6Ms", p.outroMulai6Ms)
+        put("trailingSilenceMs", p.trailingSilenceMs)
+        put("tipe", p.type)
+        put("beat", p.beat?.let { BeatProfileCodec.encode(it) } ?: JSONObject.NULL)
+    }
+
+    internal fun decodeProfileJsonForTest(videoId: String, o: JSONObject): AnalysisProfile? {
+        val cachedVersion = o.optInt("v", 0)
+        if (cachedVersion != ANALYSIS_VERSION) return null
+        if (!o.has("outroMulai6Ms")) return null
+        val a = o.optJSONArray("curve") ?: return null
+        val curve = (0 until a.length()).map { a.optInt(it) }
+        val beatObj = if (o.has("beat") && !o.isNull("beat")) o.optJSONObject("beat") else null
+        val beat = beatObj?.let { BeatProfileCodec.decode(it) }
+        return AnalysisProfile(
+            videoId = videoId,
+            durationMs = o.optLong("durasiMs"),
+            smoothDbX10 = curve,
+            introEndMs = o.optLong("introEndMs"),
+            outroStartMs = o.optLong("outroStartMs"),
+            outroMulai6Ms = o.optLong("outroMulai6Ms"),
+            trailingSilenceMs = o.optLong("trailingSilenceMs"),
+            type = o.optString("tipe"),
+            beat = beat
+        )
+    }
+
+    internal fun decodeProfileJson(videoId: String, o: JSONObject): AnalysisProfile? {
+        val result = decodeProfileJsonForTest(videoId, o)
+        if (result == null) {
+            Log.d(TAG, "AUTOMIX SPIKE-B cache lama dibuang id=$videoId v=${o.optInt("v", 0)}")
+        }
+        return result
+    }
+
     private fun saveProfile(context: Context, p: AnalysisProfile) {
         runCatching {
             val dir = File(context.filesDir, "automix_analysis").apply { mkdirs() }
-            val o = JSONObject().apply {
-                put("v", ANALYSIS_VERSION)
-                put("durasiMs", p.durationMs)
-                put("windowMs", WINDOW_MS)
-                put("curve", JSONArray(p.smoothDbX10))
-                put("introEndMs", p.introEndMs)
-                put("outroStartMs", p.outroStartMs)
-                put("outroMulai6Ms", p.outroMulai6Ms)
-                put("trailingSilenceMs", p.trailingSilenceMs)
-                put("tipe", p.type)
-            }
+            val o = encodeProfileJson(p)
             File(dir, "${p.videoId}.json").writeText(o.toString())
             dir.listFiles { file -> file.extension == "json" }
                 ?.sortedByDescending { it.lastModified() }
@@ -1293,26 +1270,7 @@ object AutoMixAnalysisSpike {
         val f = File(context.filesDir, "automix_analysis/$videoId.json")
         if (!f.exists()) return@runCatching null
         val o = JSONObject(f.readText())
-        val cachedVersion = o.optInt("v", 0)
-        if (cachedVersion != ANALYSIS_VERSION) {
-            // BUGFIX FIX4: cache lama (versi berbeda) dibuang dan dianalisis ulang.
-            Log.d(TAG, "AUTOMIX SPIKE-B cache lama dibuang id=$videoId v=$cachedVersion")
-            return@runCatching null
-        }
-        // BUGFIX FIX2: cache lama tanpa outroMulai6Ms dianggap tidak valid.
-        if (!o.has("outroMulai6Ms")) return@runCatching null
-        val a = o.optJSONArray("curve") ?: return@runCatching null
-        val curve = (0 until a.length()).map { a.optInt(it) }
-        AnalysisProfile(
-            videoId,
-            o.optLong("durasiMs"),
-            curve,
-            o.optLong("introEndMs"),
-            o.optLong("outroStartMs"),
-            o.optLong("outroMulai6Ms"),
-            o.optLong("trailingSilenceMs"),
-            o.optString("tipe")
-        )
+        decodeProfileJson(videoId, o)
     }.getOrNull()
 
     private fun selectAudioTrack(extractor: MediaExtractor): Int {
@@ -1341,38 +1299,100 @@ object AutoMixAnalysisSpike {
         runCatching { codec.release() }
     }
 
-    private fun logBeatGrids(
-        videoId: String,
-        times: DoubleArray,
-        numFrames: Int,
-        tempo: BeatPostprocessor.RobustTempo
-    ) {
-        val expectedBpm = tempo.bpm ?: return
+    private fun analyzeBeatSection(
+        context: Context,
+        ctx: JobContext,
+        dec: DecodeStats,
+        videoId: String
+    ): BeatProfile? {
+        if (dec.melNumFrames <= 0 || cancelled || !ensureActive(ctx)) return null
+        return try {
+            val memBefore = BeatModel.snapshotMem()
+            val res = BeatModel.analyze(
+                context = context.applicationContext,
+                melFrames = dec.melFrames,
+                numFrames = dec.melNumFrames
+            ) { cancelled || !ensureActive(ctx) }
+            val memAfter = BeatModel.snapshotMem()
+            if (res == null || cancelled || !ensureActive(ctx)) return null
+
+            val rawTimes = DoubleArray(res.beatFrames.size) {
+                res.beatFrames[it] / BeatPostprocessor.FRAMES_PER_SECOND
+            }
+            val mergedTimes = BeatPostprocessor.mergeCloseBeats(rawTimes)
+            val tempo = BeatPostprocessor.robustTempo(mergedTimes)
+            val bpmLabel = tempo.bpm?.let { "%.2f".format(java.util.Locale.US, it) } ?: "null"
+            val awalLabel = if (mergedTimes.isNotEmpty()) "%.2f".format(java.util.Locale.US, mergedTimes.first()) else "null"
+            val akhirLabel = if (mergedTimes.isNotEmpty()) "%.2f".format(java.util.Locale.US, mergedTimes.last()) else "null"
+            Log.d(TAG, "AUTOMIX SPIKE-C2 beat $videoId frame=${res.numFrames} potongan=${res.windows} " +
+                "melMs=${dec.melMs} inferMs=${res.inferTimeMs} beat=${mergedTimes.size} bpm=$bpmLabel " +
+                "dipakai=${tempo.dipakai} cakupan=${"%.2f".format(java.util.Locale.US, tempo.cakupan)} awal=$awalLabel akhir=$akhirLabel")
+            val beatAwalStr = if (mergedTimes.isEmpty()) "kosong" else mergedTimes.take(10)
+                .joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }
+            val beatAkhirStr = if (mergedTimes.isEmpty()) "kosong" else mergedTimes.takeLast(10)
+                .joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }
+            Log.d(TAG, "AUTOMIX SPIKE-C2 beatawal $videoId $beatAwalStr")
+            Log.d(TAG, "AUTOMIX SPIKE-C2 beatakhir $videoId $beatAkhirStr")
+            Log.d(TAG, "AUTOMIX SPIKE-C2 celah $videoId ${findBeatGapsLabel(mergedTimes)}")
+            Log.d(TAG, "AUTOMIX SPIKE-C2 mem $videoId nativeMB=${"%.2f".format(java.util.Locale.US, memBefore.nativeMB)}->" +
+                "${"%.2f".format(java.util.Locale.US, memAfter.nativeMB)} pssMB=${"%.2f".format(java.util.Locale.US, memBefore.pssMB)}->" +
+                "${"%.2f".format(java.util.Locale.US, memAfter.pssMB)}")
+
+            val durationSec = res.numFrames / BeatPostprocessor.FRAMES_PER_SECOND
+            val expectedBpm = tempo.bpm
+            val profile = BeatProfile(
+                durasiAnalisisSec = durationSec,
+                bpm = expectedBpm,
+                jumlahBeat = mergedTimes.size,
+                cakupan = tempo.cakupan,
+                seluruh = expectedBpm?.let { BeatGridFitter.fit(mergedTimes, 0.0, durationSec, it) },
+                awal = expectedBpm?.let { BeatGridFitter.fit(mergedTimes, 0.0, minOf(40.0, durationSec), it) },
+                akhir = expectedBpm?.let { BeatGridFitter.fit(mergedTimes, maxOf(0.0, durationSec - 40.0), durationSec, it) }
+            )
+            if (expectedBpm != null) {
+                try {
+                    logBeatGrids(profile, videoId, mergedTimes, res.numFrames)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "AUTOMIX SPIKE-C3 grid gagal: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+            profile
+        } catch (e: Throwable) {
+            Log.w(TAG, "AUTOMIX SPIKE-C2 beat gagal: ${e.message ?: e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    private fun logSimpanBeat(videoId: String, beat: BeatProfile?) {
+        val bpm = beat?.bpm?.let { "%.2f".format(java.util.Locale.US, it) } ?: "null"
+        Log.d(TAG, "AUTOMIX SPIKE-C3 simpan $videoId v4 beat=${if (beat != null) "ada" else "tidak"} " +
+            "bpm=$bpm awal=${if (beat?.awal != null) "ada" else "tidak"} akhir=${if (beat?.akhir != null) "ada" else "tidak"}")
+    }
+
+    private fun logCacheHitBeat(videoId: String, beat: BeatProfile?) {
+        val bpm = beat?.bpm?.let { "%.2f".format(java.util.Locale.US, it) } ?: "null"
+        fun fmt(value: Double?, digits: Int): String = value?.let { "%.${digits}f".format(java.util.Locale.US, it) } ?: "null"
+        Log.d(TAG, "AUTOMIX SPIKE-C3 cache $videoId v4 beat=${if (beat != null) "ada" else "tidak"} bpm=$bpm " +
+            "periodeAwal=${fmt(beat?.awal?.periodSec, 4)} faseAwal=${fmt(beat?.awal?.phaseSec, 3)} " +
+            "periodeAkhir=${fmt(beat?.akhir?.periodSec, 4)} faseAkhir=${fmt(beat?.akhir?.phaseSec, 3)} " +
+            "inlierAwal=${fmt(beat?.awal?.inlier, 2)} inlierAkhir=${fmt(beat?.akhir?.inlier, 2)}")
+    }
+
+    private fun logBeatGrids(beat: BeatProfile?, videoId: String, times: DoubleArray, numFrames: Int) {
         val durationSec = numFrames / BeatPostprocessor.FRAMES_PER_SECOND
-        val grids = listOf(
-            "seluruh" to BeatGridFitter.fit(times, 0.0, durationSec, expectedBpm),
-            "awal" to BeatGridFitter.fit(times, 0.0, minOf(40.0, durationSec), expectedBpm),
-            "akhir" to BeatGridFitter.fit(times, maxOf(0.0, durationSec - 40.0), durationSec, expectedBpm)
-        )
+        val grids = listOf("seluruh" to beat?.seluruh, "awal" to beat?.awal, "akhir" to beat?.akhir)
         for ((bagian, grid) in grids) {
             if (grid == null) {
                 Log.d(TAG, "AUTOMIX SPIKE-C3 grid $videoId bagian=$bagian tidak ada")
             } else {
-                Log.d(
-                    TAG,
-                    "AUTOMIX SPIKE-C3 grid $videoId bagian=$bagian " +
-                        "bpm=${"%.2f".format(java.util.Locale.US, grid.bpm)} " +
-                        "periode=${"%.4f".format(java.util.Locale.US, grid.periodSec)} " +
-                        "fase=${"%.3f".format(java.util.Locale.US, grid.phaseSec)} " +
-                        "dipakai=${grid.beatDipakai}/${grid.beatTotal} " +
-                        "inlier=${"%.2f".format(java.util.Locale.US, grid.inlier)} " +
-                        "isi=${"%.2f".format(java.util.Locale.US, grid.isi)} " +
-                        "rms=${"%.1f".format(java.util.Locale.US, grid.rmsMs)}ms"
-                )
+                Log.d(TAG, "AUTOMIX SPIKE-C3 grid $videoId bagian=$bagian bpm=${"%.2f".format(java.util.Locale.US, grid.bpm)} " +
+                    "periode=${"%.4f".format(java.util.Locale.US, grid.periodSec)} fase=${"%.3f".format(java.util.Locale.US, grid.phaseSec)} " +
+                    "dipakai=${grid.beatDipakai}/${grid.beatTotal} inlier=${"%.2f".format(java.util.Locale.US, grid.inlier)} " +
+                    "isi=${"%.2f".format(java.util.Locale.US, grid.isi)} rms=${"%.1f".format(java.util.Locale.US, grid.rmsMs)}ms")
             }
         }
-        val awal = grids.first { it.first == "awal" }.second
-        val akhir = grids.first { it.first == "akhir" }.second
+        val awal = beat?.awal
+        val akhir = beat?.akhir
         if (awal != null) {
             val first = awal.indexNear(0.0)
             val slots = (0 until 8).map { awal.timeOf(first + it) }
@@ -1381,19 +1401,13 @@ object AutoMixAnalysisSpike {
         if (akhir != null) {
             val last = akhir.indexNear(durationSec)
             val slots = (last - 7..last).map { akhir.timeOf(it) }
-            val offsetsMs = slots.mapNotNull { slot ->
-                times.asSequence().filter { abs(it - slot) <= 0.25 }.map { abs(it - slot) * 1000.0 }.minOrNull()
-            }
+            val offsetsMs = slots.mapNotNull { slot -> times.asSequence()
+                .filter { abs(it - slot) <= 0.25 }.map { abs(it - slot) * 1000.0 }.minOrNull() }
             val difference = if (offsetsMs.isEmpty()) "n/a" else "%.1f".format(java.util.Locale.US, offsetsMs.average())
-            Log.d(
-                TAG,
-                "AUTOMIX SPIKE-C3 gridakhir $videoId " +
-                    "${slots.joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }} selisih=$difference"
-            )
+            Log.d(TAG, "AUTOMIX SPIKE-C3 gridakhir $videoId ${slots.joinToString(" ") { "%.2f".format(java.util.Locale.US, it) }} selisih=$difference")
         }
-        val deltaBpm = if (awal != null && akhir != null) awal.bpm - akhir.bpm else null
-        if (deltaBpm != null) {
-            Log.d(TAG, "AUTOMIX SPIKE-C3 selisihBpm $videoId awal-akhir=${"%.2f".format(java.util.Locale.US, deltaBpm)}")
+        if (awal != null && akhir != null) {
+            Log.d(TAG, "AUTOMIX SPIKE-C3 selisihBpm $videoId awal-akhir=${"%.2f".format(java.util.Locale.US, awal.bpm - akhir.bpm)}")
         }
     }
 

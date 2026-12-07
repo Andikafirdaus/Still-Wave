@@ -12,7 +12,9 @@ data class BeatGrid(
     val beatTotal: Int,
     val inlier: Double,
     val isi: Double,
-    val rmsMs: Double
+    val rmsMs: Double,
+    val firstInlierSec: Double,
+    val lastInlierSec: Double
 ) {
     fun timeOf(n: Int): Double = phaseSec + n * periodSec
 
@@ -102,6 +104,8 @@ object BeatGridFitter {
             if (beats.any { abs(it - (phase + n * period)) < toleranceSec }) occupied++
         }
         val rms = sqrt(residuals.sumOf { it * it } / residuals.size) * 1000.0
+        val firstInlierSec = beats[inlierIndices.first()]
+        val lastInlierSec = beats[inlierIndices.last()]
         return BeatGrid(
             periodSec = period,
             phaseSec = phase,
@@ -110,7 +114,9 @@ object BeatGridFitter {
             beatTotal = beats.size,
             inlier = inlierIndices.size.toDouble() / beats.size,
             isi = occupied.toDouble() / slots,
-            rmsMs = rms
+            rmsMs = rms,
+            firstInlierSec = firstInlierSec,
+            lastInlierSec = lastInlierSec
         )
     }
 }

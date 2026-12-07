@@ -20,11 +20,16 @@ class BeatGridTest {
     }
 
     @Test fun cleanSyntheticBeatsRecoverBpmAndPhase() {
-        val grid = BeatGridFitter.fit(quantizedBeats(117.45, 60.0), 0.0, 60.0, 117.45)
+        val beats = quantizedBeats(117.45, 60.0)
+        val grid = BeatGridFitter.fit(beats, 0.0, 60.0, 117.45)
         assertNotNull(grid)
         assertEquals(117.45, grid!!.bpm, 0.3)
         assertTrue(phaseError(grid.phaseSec, 60.0 / 117.45) <= 0.03)
         assertTrue(grid.rmsMs < 12.0)
+        assertTrue(grid.firstInlierSec <= grid.lastInlierSec)
+        assertTrue(grid.firstInlierSec >= 0.0 && grid.lastInlierSec <= 60.0)
+        assertEquals(beats.first(), grid.firstInlierSec, 1e-9)
+        assertEquals(beats.last(), grid.lastInlierSec, 1e-9)
     }
 
     @Test fun missingDuplicateAndFalseBeatsRemainRobust() {
@@ -40,6 +45,8 @@ class BeatGridTest {
         val grid = BeatGridFitter.fit(source.toDoubleArray(), 0.0, 60.0, 117.45)
         assertNotNull(grid)
         assertEquals(117.45, grid!!.bpm, 0.3)
+        assertTrue(grid.firstInlierSec <= grid.lastInlierSec)
+        assertTrue(grid.firstInlierSec >= 0.0 && grid.lastInlierSec <= 60.0)
     }
 
     @Test fun halfPeriodBeatsKeepExpectedPeriod() {
@@ -56,6 +63,8 @@ class BeatGridTest {
         assertNotNull(grid)
         assertEquals(period, grid!!.periodSec, 0.005)
         assertEquals(117.45, grid.bpm, 0.3)
+        assertTrue(grid.firstInlierSec <= grid.lastInlierSec)
+        assertTrue(grid.firstInlierSec >= 0.0 && grid.lastInlierSec <= 60.0)
     }
 
     @Test fun fewerThanSixBeatsReturnsNull() {
