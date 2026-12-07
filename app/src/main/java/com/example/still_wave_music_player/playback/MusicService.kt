@@ -51,7 +51,7 @@ class MusicService : MediaSessionService() {
         // pengaturan crossfade pengguna.
         const val FALLBACK_FADE_MS: Long = 3_000L
         private const val BEAT_ALIGN_ENABLED: Boolean = true
-        private const val BEAT_ALIGN_LATENCY_COMP_MS: Long = 0L
+        private const val BEAT_ALIGN_LATENCY_COMP_MS: Long = 360L
         private const val BASS_SWAP_ENABLED: Boolean = true
     }
 
@@ -1044,6 +1044,7 @@ class MusicService : MediaSessionService() {
         val startVolume = player.volume
 
         var plan: AlignPlan? = null
+        var aGridForPlan: BeatGrid? = null
         var idA = ""
         var idB = ""
         try {
@@ -1051,13 +1052,15 @@ class MusicService : MediaSessionService() {
             idB = deck.currentMediaItem?.mediaId ?: ""
             val aGrid = AutoMixAnalysisSpike.getBeatProfile(idA)?.akhir
             val bGrid = AutoMixAnalysisSpike.getBeatProfile(idB)?.awal
+            aGridForPlan = aGrid
             val posA = player.currentPosition
-            val computedPlan = BeatAligner.plan(aGrid, bGrid, posA, blendMs)
+            val computedPlan = BeatAligner.plan(aGrid, bGrid, posA, blendMs, BEAT_ALIGN_LATENCY_COMP_MS)
             plan = computedPlan
             Log.d(
                 "MusikPlayer",
                 "AUTOMIX SPIKE-C4 rencana A=$idA B=$idB sejajar=${computedPlan.sejajar} alasan=${computedPlan.alasan} " +
                     "posA=$posA blend=$blendMs geser=${computedPlan.geserMs} targetA=${computedPlan.targetPosAMs} " +
+                    "panggil=${computedPlan.panggilPosAMs} komp=${computedPlan.latensiMs} " +
                     "ketukA=${"%.3f".format(java.util.Locale.US, computedPlan.ketukASec)} " +
                     "ketukB=${"%.3f".format(java.util.Locale.US, computedPlan.ketukBSec)} " +
                     "selisihBpm=${"%.1f".format(java.util.Locale.US, computedPlan.selisihBpmPersen)}% " +
@@ -1082,8 +1085,12 @@ class MusicService : MediaSessionService() {
                 else -> "?"
             }
             Log.d("MusikPlayer", "AUTOMIX SPIKE-C4 tidak sejajar alasan=$alasan")
+            val playStart = SystemClock.elapsedRealtime()
             controller.playFromZero()
-            runAutoMixBlendBody(player, deck, controller, steps, stepMs, startVolume)
+            val playMs = SystemClock.elapsedRealtime() - playStart
+            val eqMsRef = longArrayOf(-1L)
+            ukurJedaMulaiB(deck, "lama", playStart, playMs) { eqMsRef[0] }
+            eqMsRef[0] = runAutoMixBlendBody(player, deck, controller, steps, stepMs, startVolume) ?: -1L
             return
         }
 
@@ -1094,7 +1101,7 @@ class MusicService : MediaSessionService() {
             var waitStopped: String? = null
             while (isActive && isAutoMixBlending) {
                 val now = player.currentPosition
-                if (now >= alignedPlan.targetPosAMs - BEAT_ALIGN_LATENCY_COMP_MS) break
+                if (now >= alignedPlan.panggilPosAMs) break
                 if (!player.isPlaying) {
                     waitStopped = "player tidak playing"
                     break
@@ -1120,10 +1127,14 @@ class MusicService : MediaSessionService() {
             Log.d(
                 "MusikPlayer",
                 "AUTOMIX SPIKE-C4 mulai tertunda geser=${alignedPlan.geserMs} target=${alignedPlan.targetPosAMs} " +
-                    "posAaktual=$posAaktual galat=${posAaktual - alignedPlan.targetPosAMs}ms komp=$BEAT_ALIGN_LATENCY_COMP_MS"
+                    "posAaktual=$posAaktual galat=${posAaktual - alignedPlan.panggilPosAMs}ms komp=$BEAT_ALIGN_LATENCY_COMP_MS"
             )
-            controller.playFromZero()
             val playStart = SystemClock.elapsedRealtime()
+            controller.playFromZero()
+            val playMs = SystemClock.elapsedRealtime() - playStart
+            val eqMsRef = longArrayOf(-1L)
+            ukurJedaMulaiB(deck, "sejajar", playStart, playMs) { eqMsRef[0] }
+            eqMsRef[0] = runAutoMixBlendBody(player, deck, controller, steps, stepMs, startVolume) ?: -1L
             serviceScope.launch {
                 delay(400L)
                 if (!isActive || !isAutoMixBlending) return@launch
@@ -1136,9 +1147,21 @@ class MusicService : MediaSessionService() {
                 if (!isActive || !isAutoMixBlending) return@launch
                 val elapsedMs = SystemClock.elapsedRealtime() - playStart
                 val posB = deck.currentPosition
-                Log.d("MusikPlayer", "AUTOMIX SPIKE-C4 ukur B setelah=$elapsedMs posB=$posB selisih=${posB - elapsedMs}")
+                val latEst = elapsedMs - posB
+                val mulaiTerdengarMs = posAaktual + latEst
+                val offsetDetik = mulaiTerdengarMs / 1000.0 + alignedPlan.ketukBSec - alignedPlan.ketukASec
+                val periodeA = aGridForPlan?.periodSec
+                val galatKetukLabel = if (periodeA == null || !periodeA.isFinite() || periodeA <= 0.0) {
+                    "?"
+                } else {
+                    val wrapped = BeatAligner.wrapOffset(offsetDetik, periodeA)
+                    "%.1f".format(java.util.Locale.US, wrapped * 1000.0)
+                }
+                Log.d(
+                    "MusikPlayer",
+                    "AUTOMIX SPIKE-C4 ukur B setelah=$elapsedMs posB=$posB selisih=${posB - elapsedMs} galatKetuk=$galatKetukLabel"
+                )
             }
-            runAutoMixBlendBody(player, deck, controller, steps, stepMs, startVolume)
         }
     }
 
@@ -1149,9 +1172,11 @@ class MusicService : MediaSessionService() {
         steps: Int,
         stepMs: Long,
         startVolume: Float
-    ) {
+    ): Long? {
         // Bass swap EQ hanya untuk blend dua pemutar. Jika gagal, blend tetap jalan.
+        val eqStart = SystemClock.elapsedRealtime()
         bassSwap = if (BASS_SWAP_ENABLED) AutoMixBassSwap.start(player, deck) else null
+        val eqMs = if (BASS_SWAP_ENABLED) SystemClock.elapsedRealtime() - eqStart else null
         if (!BASS_SWAP_ENABLED) {
             Log.d("MusikPlayer", "AUTOMIX SPIKE-C4c bass swap dimatikan (uji)")
         }
@@ -1185,6 +1210,43 @@ class MusicService : MediaSessionService() {
                 if (dur <= 0L || dur == C.TIME_UNSET) -1L else dur - it.currentPosition
             } ?: -1L
             Log.d("MusikPlayer", "AUTOMIX blend selesai (setelah cleanup) sisa=${remainingAfter}ms")
+        }
+        return eqMs
+    }
+
+    private fun ukurJedaMulaiB(
+        deck: ExoPlayer,
+        jalur: String,
+        playStart: Long,
+        playMs: Long,
+        eqMsProvider: () -> Long
+    ) {
+        serviceScope.launch {
+            var pertamaMs = -1L
+            var pos200 = -1L
+            var pos400 = -1L
+            var pos800 = -1L
+            while (isActive && isAutoMixBlending) {
+                val elapsed = SystemClock.elapsedRealtime() - playStart
+                if (elapsed >= 1000L) break
+                val posB = deck.currentPosition
+                if (pertamaMs < 0L && posB > 0L) {
+                    pertamaMs = elapsed
+                }
+                when {
+                    pos200 < 0L && elapsed >= 200L -> pos200 = posB
+                    pos400 < 0L && elapsed >= 400L -> pos400 = posB
+                    pos800 < 0L && elapsed >= 800L -> pos800 = posB
+                }
+                if (pos200 >= 0L && pos400 >= 0L && pos800 >= 0L && (pertamaMs >= 0L || elapsed >= 1000L)) break
+                delay(10L)
+            }
+            val selisih800 = if (pos800 >= 0L) pos800 - 800L else -1L
+            val eqMs = eqMsProvider()
+            Log.d(
+                "MusikPlayer",
+                "AUTOMIX SPIKE-C4f jeda B jalur=$jalur pertamaMs=$pertamaMs pos200=$pos200 pos400=$pos400 pos800=$pos800 selisih800=$selisih800 playMs=$playMs eqMs=$eqMs"
+            )
         }
     }
 

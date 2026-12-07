@@ -14,7 +14,9 @@ data class AlignPlan(
     val ketukBSec: Double,
     val tengahMs: Long,
     val selisihBpmPersen: Double,
-    val geseranUjungMs: Double
+    val geseranUjungMs: Double,
+    val latensiMs: Long = 0L,
+    val panggilPosAMs: Long = targetPosAMs - latensiMs
 )
 
 object BeatAligner {
@@ -25,6 +27,12 @@ object BeatAligner {
     const val DIPAKAI_MIN = 20
     const val TEMPO_BEDA_MAKS = 0.04
 
+    fun wrapOffset(offsetSec: Double, periodSec: Double): Double {
+        if (!offsetSec.isFinite() || !periodSec.isFinite() || periodSec <= 0.0) return Double.NaN
+        val half = periodSec / 2.0
+        return ((offsetSec + half) - periodSec * kotlin.math.floor((offsetSec + half) / periodSec)) - half
+    }
+
     fun cukupWaktu(
         geserMs: Long,
         blendMs: Long,
@@ -32,8 +40,16 @@ object BeatAligner {
         marginMs: Long = 100L
     ): Boolean = geserMs + blendMs <= sisaUntukLimitMs - marginMs
 
-    fun plan(aGrid: BeatGrid?, bGrid: BeatGrid?, aPosMs: Long, blendMs: Long): AlignPlan {
-        fun failed(reason: String) = AlignPlan(false, reason, 0L, 0L, 0.0, 0.0, 0L, 0.0, 0.0)
+    fun plan(
+        aGrid: BeatGrid?,
+        bGrid: BeatGrid?,
+        aPosMs: Long,
+        blendMs: Long,
+        latensiMs: Long = 0L
+    ): AlignPlan {
+        fun failed(reason: String, l: Long = latensiMs) = AlignPlan(
+            false, reason, 0L, 0L, 0.0, 0.0, 0L, 0.0, 0.0, l, -l
+        )
         if (aGrid == null) return failed("grid A tidak ada")
         if (bGrid == null) return failed("grid B tidak ada")
 
@@ -60,7 +76,7 @@ object BeatAligner {
         val nBDouble = round((h - bGrid.phaseSec) / bGrid.periodSec)
         if (!nBDouble.isFinite() || nBDouble < Int.MIN_VALUE || nBDouble > Int.MAX_VALUE) return failed("grid tidak valid")
         val ketukB = bGrid.timeOf(nBDouble.toInt())
-        val nADouble = ceil((aPosMs / 1000.0 + LEAD_MS / 1000.0 + ketukB - aGrid.phaseSec) / aGrid.periodSec)
+        val nADouble = ceil((aPosMs / 1000.0 + (LEAD_MS + latensiMs) / 1000.0 + ketukB - aGrid.phaseSec) / aGrid.periodSec)
         if (!nADouble.isFinite() || nADouble < Int.MIN_VALUE || nADouble > Int.MAX_VALUE) return failed("grid tidak valid")
         val ketukA = aGrid.timeOf(nADouble.toInt())
         val targetStartA = ketukA - ketukB
@@ -68,7 +84,8 @@ object BeatAligner {
         if (!ketukA.isFinite() || !ketukB.isFinite() || !targetPosDouble.isFinite() ||
             targetPosDouble < Long.MIN_VALUE.toDouble() || targetPosDouble > Long.MAX_VALUE.toDouble()) return failed("grid tidak valid")
         val targetPos = round(targetPosDouble).toLong()
-        val shift = targetPos - aPosMs
+        val callPos = targetPos - latensiMs
+        val shift = callPos - aPosMs
         val middleMs = blendMs / 2L
         val bpmPercent = 100.0 * abs(aGrid.bpm - bGrid.bpm) / aGrid.bpm
         val endDrift = (h / ((aGrid.periodSec + bGrid.periodSec) / 2.0)) *
@@ -77,6 +94,18 @@ object BeatAligner {
             return failed("A tidak didukung data di ketukan")
         }
         if (shift > MAKS_GESER_MS) return failed("geser terlalu jauh: $shift>$MAKS_GESER_MS")
-        return AlignPlan(true, "sejajar", shift, targetPos, ketukA, ketukB, middleMs, bpmPercent, endDrift)
+        return AlignPlan(
+            sejajar = true,
+            alasan = "sejajar",
+            geserMs = shift,
+            targetPosAMs = targetPos,
+            ketukASec = ketukA,
+            ketukBSec = ketukB,
+            tengahMs = middleMs,
+            selisihBpmPersen = bpmPercent,
+            geseranUjungMs = endDrift,
+            latensiMs = latensiMs,
+            panggilPosAMs = callPos
+        )
     }
 }

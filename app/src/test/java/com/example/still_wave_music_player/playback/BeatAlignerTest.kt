@@ -165,6 +165,76 @@ class BeatAlignerTest {
     }
 
     @Test
+    fun latency360AlignsCallPositionAndAudibleBeatInvariants() {
+        val aGrid = strongGrid(
+            periodSec = 0.5,
+            phaseSec = 140.15,
+            firstInlierSec = 140.15,
+            lastInlierSec = 180.0
+        )
+        val bGrid = strongGrid(
+            periodSec = 0.5,
+            phaseSec = 0.2,
+            firstInlierSec = 0.2,
+            lastInlierSec = 40.0
+        )
+        val aPosMs = 172_000L
+        val latencyMs = 360L
+        val plan = BeatAligner.plan(aGrid, bGrid, aPosMs, 6_000L, latencyMs)
+
+        assertTrue(plan.sejajar)
+        assertTrue(plan.geserMs in BeatAligner.LEAD_MS..(BeatAligner.LEAD_MS + 500L + 2L))
+        assertEquals(plan.geserMs, plan.panggilPosAMs - aPosMs)
+        assertTrue(abs((plan.targetPosAMs / 1000.0 + plan.ketukBSec) - plan.ketukASec) <= 0.002)
+        assertTrue(abs(((plan.panggilPosAMs + latencyMs) / 1000.0 + plan.ketukBSec) - plan.ketukASec) <= 0.002)
+    }
+
+    @Test
+    fun zeroLatencyMatchesManualLegacyPlanExactly() {
+        val aGrid = strongGrid(
+            periodSec = 0.5,
+            phaseSec = 140.15,
+            firstInlierSec = 140.15,
+            lastInlierSec = 180.0
+        )
+        val bGrid = strongGrid(
+            periodSec = 0.5,
+            phaseSec = 0.2,
+            firstInlierSec = 0.2,
+            lastInlierSec = 40.0
+        )
+        val aPosMs = 172_000L
+        val blendMs = 6_000L
+        val h = blendMs / 2000.0
+        val nB = kotlin.math.round((h - bGrid.phaseSec) / bGrid.periodSec).toInt()
+        val beatB = bGrid.timeOf(nB)
+        val nA = kotlin.math.ceil(
+            (aPosMs / 1000.0 + BeatAligner.LEAD_MS / 1000.0 + beatB - aGrid.phaseSec) / aGrid.periodSec
+        ).toInt()
+        val beatA = aGrid.timeOf(nA)
+        val expectedTarget = kotlin.math.round((beatA - beatB) * 1000.0).toLong()
+        val expectedShift = expectedTarget - aPosMs
+
+        val legacy = BeatAligner.plan(aGrid, bGrid, aPosMs, blendMs)
+        val explicitZero = BeatAligner.plan(aGrid, bGrid, aPosMs, blendMs, latensiMs = 0L)
+        assertEquals(expectedShift, legacy.geserMs)
+        assertEquals(expectedTarget, legacy.targetPosAMs)
+        assertEquals(expectedTarget, legacy.panggilPosAMs)
+        assertEquals(legacy, explicitZero)
+    }
+
+    @Test
+    fun wrapOffsetHandlesNegativeAndInvalidPeriods() {
+        assertEquals(0.01, BeatAligner.wrapOffset(0.01, 0.4085), 1e-6)
+        assertEquals(-0.172, BeatAligner.wrapOffset(-0.172, 0.4085), 1e-6)
+        assertEquals(0.1085, BeatAligner.wrapOffset(-0.30, 0.4085), 1e-6)
+        assertEquals(-0.1085, BeatAligner.wrapOffset(0.30, 0.4085), 1e-6)
+        assertTrue(BeatAligner.wrapOffset(0.3, 0.0).isNaN())
+        assertTrue(BeatAligner.wrapOffset(0.3, Double.NaN).isNaN())
+        assertTrue(BeatAligner.wrapOffset(0.3, -0.4085).isNaN())
+    }
+
+    @Test
     fun cukupWaktuRespectsExactBelowAndAboveBoundary() {
         // geserMs + blendMs == sisaUntukLimitMs - marginMs (batas tepat -> true)
         assertTrue(BeatAligner.cukupWaktu(geserMs = 400L, blendMs = 6_000L, sisaUntukLimitMs = 6_500L, marginMs = 100L))
