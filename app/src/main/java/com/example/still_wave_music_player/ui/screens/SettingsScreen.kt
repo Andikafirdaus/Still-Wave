@@ -63,6 +63,7 @@ import com.example.still_wave_music_player.data.repository.LyricsRepository
 import com.example.still_wave_music_player.data.repository.AutoMixMode
 import com.example.still_wave_music_player.data.repository.SearchHistoryRepository
 import com.example.still_wave_music_player.playback.SleepTimerState
+import com.example.still_wave_music_player.playback.DebugLogBuffer
 import com.example.still_wave_music_player.together.TogetherPreferences
 import com.example.still_wave_music_player.ui.theme.Accent
 import com.example.still_wave_music_player.ui.theme.Error
@@ -367,6 +368,30 @@ fun SettingsScreen(
 
         SettingsSectionHeader("Penyimpanan")
         SettingsCard {
+            // LOGSAVER: tombol simpan log diagnostik (hanya tampil bila LOG_SAVER_ENABLED)
+            if (DebugLogBuffer.LOG_SAVER_ENABLED) {
+                SettingsClickableRow(
+                    title = "Simpan log",
+                    subtitle = "Menyimpan log audio terakhir ke folder Download",
+                    onClick = {
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                try {
+                                    DebugLogBuffer.dump(context)
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                            Toast.makeText(
+                                context,
+                                if (result != null) "Log disimpan ke Download/$result" else "Gagal menyimpan log",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                )
+                SettingsDivider()
+            }
             SettingsInfoRow(
                 title = "Ukuran cache",
                 value = if (cacheBusy) "Menghitung..." else formatBytes(cacheSize)

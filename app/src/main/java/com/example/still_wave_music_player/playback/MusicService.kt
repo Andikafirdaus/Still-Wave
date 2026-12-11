@@ -53,6 +53,9 @@ class MusicService : MediaSessionService() {
         private const val BEAT_ALIGN_ENABLED: Boolean = true
         private const val BEAT_ALIGN_LATENCY_COMP_MS: Long = 360L
         private const val BASS_SWAP_ENABLED: Boolean = true
+        private const val SPEED_EXPERIMENT_ENABLED: Boolean = false
+        private const val SPEED_EXPERIMENT_VALUE: Float = 1.05f
+        private const val BEAT_LOOP_ENABLED: Boolean = true
     }
 
     private var mediaSession: MediaSession? = null
@@ -150,6 +153,20 @@ class MusicService : MediaSessionService() {
     private var firstHandoffEqProbeDone = false
     private var lastMainEqSession: Int? = null
     private var lastStandbyEqSession: Int? = null
+
+    // LOGSAVER: state stall watchdog untuk diagnosa posisi diam sementara isPlaying true.
+    private var stallWatchdogMediaId: String? = null
+    private var stallWatchdogPositionMs: Long = -1L
+    private var stallWatchdogNoChangeElapsedMs: Long = 0L
+    private var stallWatchdogRecoveryAttempts: Int = 0
+    private var stallWatchdogRecoveryStage: Int = 0
+    private var stallWatchdogRecoveryPositionMs: Long = -1L
+    private var stallWatchdogRecoveryDeadlineMs: Long = 0L
+    // LOGSAVER: jendela waktu (ms) sejak seek terakhir yang diabaikan watchdog.
+    private var stallWatchdogSeekUntilMs: Long = 0L
+    // LOGSAVER: flag tandai seek berasal dari watchdog itu sendiri, jangan buka jendela abaikan.
+    private var stallWatchdogSelfSeek: Boolean = false
+    private var stallWatchdogLastBlendEndElapsedMs: Long = 0L
     // Fase blend: SEBELUM_HANDOFF / SESUDAH_HANDOFF, plus referensi pemutar lama
     // yang harus dihentikan bila blend diakhiri lebih awal setelah tukar peran.
     private enum class BlendPhase { SEBELUM_HANDOFF, SESUDAH_HANDOFF }
@@ -240,6 +257,8 @@ class MusicService : MediaSessionService() {
 
         activePlayer = player
         playerPrimer = player
+        // LOGSAVER: mulai penangkap logcat (hanya bila LOG_SAVER_ENABLED)
+        DebugLogBuffer.start()
         sessionListener = createSessionListener()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -250,6 +269,8 @@ class MusicService : MediaSessionService() {
             }
         })
         player.addListener(sessionListener)
+        // LOGSAVER: pasang AnalyticsListener diagnostik ke player aktif (label "A")
+        AudioEventLogger.attach(player, "A")
         setDiagnosticPlayerRef(player)
 
         transitionController = TransitionPlayerController(
@@ -260,7 +281,11 @@ class MusicService : MediaSessionService() {
                     .setHandleAudioBecomingNoisy(true)
                     .setWakeMode(C.WAKE_MODE_LOCAL)
                     .build()
-                    .also { it.skipSilenceEnabled = false }
+                    .also {
+                        it.skipSilenceEnabled = false
+                        // LOGSAVER: pasang AnalyticsListener diagnostik ke deck (label "B")
+                        AudioEventLogger.attach(it, "B")
+                    }
             },
             scope = serviceScope
         )
@@ -360,6 +385,23 @@ class MusicService : MediaSessionService() {
 
     private fun createSessionListener(): Player.Listener {
         val listener = object : DiagnosticSessionListener() {
+        // LOGSAVER: handle seek events; ignore watchdog's own seek, start ignore window for user seeks.
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && DebugLogBuffer.LOG_SAVER_ENABLED) {
+                if (stallWatchdogSelfSeek) {
+                    // LOGSAVER: seek ini dari watchdog sendiri, jangan buka jendela abaikan.
+                    stallWatchdogSelfSeek = false
+                } else {
+                    // LOGSAVER: seek user, buka jendela abaikan 1500 ms.
+                    stallWatchdogSeekUntilMs = SystemClock.elapsedRealtime() + 1_500L
+                }
+            }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             Log.d("MusikPlayer", "transisi ke videoId=${mediaItem?.mediaId} alasan=$reason")
             activePlayer?.let { logQueueMetadata(it, "itemTransition") }
@@ -404,6 +446,8 @@ class MusicService : MediaSessionService() {
             }
 
             val player = activePlayer ?: return
+            // LOGSAVER: reset watchdog setiap pergantian lagu agar batas percobaan per lagu.
+            resetStallWatchdog(mediaId)
             if (isFadingOut) {
                 isFadingOut = false
                 startFadeIn(player)
@@ -535,6 +579,7 @@ class MusicService : MediaSessionService() {
             isFadingOut = false
             isFadingIn = false
             crossfadeJob?.cancel()
+            transitionController?.player?.let { resetBassSwapSpeed(it, "onPlayerError") }
             cancelAutoMixBlendClean("error playback")
             player.volume = 1f
 
@@ -573,8 +618,12 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // LOGSAVER: hentikan penangkap logcat sebelum service dilepas
+        DebugLogBuffer.stop()
         prefetchJob?.cancel()
         crossfadeJob?.cancel()
+        transitionController?.player?.let { resetBassSwapSpeed(it, "onDestroy") }
+        playerPrimer?.let { resetBassSwapSpeed(it, "onDestroy") }
         transitionController?.cancel()
         transitionController = null
         transitionMediaId = null
@@ -771,6 +820,9 @@ class MusicService : MediaSessionService() {
                 delay(200L)
                 if (!player.isPlaying) continue
                 if (isFadingOut || isFadingIn || isAutoMixBlending) continue
+
+                // LOGSAVER: pemantau macet (stall watchdog) untuk pemutar aktif.
+                checkStallWatchdog(player)
 
                 val duration = player.duration
                 val position = player.currentPosition
@@ -1045,6 +1097,7 @@ class MusicService : MediaSessionService() {
 
         var plan: AlignPlan? = null
         var aGridForPlan: BeatGrid? = null
+        var bGridForPlan: BeatGrid? = null
         var idA = ""
         var idB = ""
         try {
@@ -1053,6 +1106,7 @@ class MusicService : MediaSessionService() {
             val aGrid = AutoMixAnalysisSpike.getBeatProfile(idA)?.akhir
             val bGrid = AutoMixAnalysisSpike.getBeatProfile(idB)?.awal
             aGridForPlan = aGrid
+            bGridForPlan = bGrid
             val posA = player.currentPosition
             val computedPlan = BeatAligner.plan(aGrid, bGrid, posA, blendMs, BEAT_ALIGN_LATENCY_COMP_MS)
             plan = computedPlan
@@ -1088,6 +1142,12 @@ class MusicService : MediaSessionService() {
             val playStart = SystemClock.elapsedRealtime()
             controller.playFromZero()
             val playMs = SystemClock.elapsedRealtime() - playStart
+            startBeatLoop(player, deck, aGridForPlan, bGridForPlan, timingSumber, "lama", playStart)
+            if (SPEED_EXPERIMENT_ENABLED) {
+                deck.setPlaybackParameters(androidx.media3.common.PlaybackParameters(SPEED_EXPERIMENT_VALUE, 1f))
+                Log.d("MusikPlayer", "AUTOMIX SPIKE-C5a kecepatan B=$SPEED_EXPERIMENT_VALUE")
+                ukurKecepatanB(deck, "lama", playStart)
+            }
             val eqMsRef = longArrayOf(-1L)
             ukurJedaMulaiB(deck, "lama", playStart, playMs) { eqMsRef[0] }
             eqMsRef[0] = runAutoMixBlendBody(player, deck, controller, steps, stepMs, startVolume) ?: -1L
@@ -1132,6 +1192,12 @@ class MusicService : MediaSessionService() {
             val playStart = SystemClock.elapsedRealtime()
             controller.playFromZero()
             val playMs = SystemClock.elapsedRealtime() - playStart
+            startBeatLoop(player, deck, aGridForPlan, bGridForPlan, timingSumber, "sejajar", playStart)
+            if (SPEED_EXPERIMENT_ENABLED) {
+                deck.setPlaybackParameters(androidx.media3.common.PlaybackParameters(SPEED_EXPERIMENT_VALUE, 1f))
+                Log.d("MusikPlayer", "AUTOMIX SPIKE-C5a kecepatan B=$SPEED_EXPERIMENT_VALUE")
+                ukurKecepatanB(deck, "sejajar", playStart)
+            }
             val eqMsRef = longArrayOf(-1L)
             ukurJedaMulaiB(deck, "sejajar", playStart, playMs) { eqMsRef[0] }
             eqMsRef[0] = runAutoMixBlendBody(player, deck, controller, steps, stepMs, startVolume) ?: -1L
@@ -1214,6 +1280,293 @@ class MusicService : MediaSessionService() {
         return eqMs
     }
 
+    private fun startBeatLoop(
+        player: ExoPlayer,
+        deck: ExoPlayer,
+        aGrid: BeatGrid?,
+        bGrid: BeatGrid?,
+        timingSumber: String,
+        jalur: String,
+        playStart: Long
+    ) {
+        val alasan = when {
+            !BEAT_LOOP_ENABLED -> "dimatikan"
+            timingSumber != "profil" -> "bukan profil"
+            aGrid == null -> "grid A tidak ada"
+            bGrid == null -> "grid B tidak ada"
+            !BeatLoop.layak(aGrid, bGrid) -> "kisi tidak layak"
+            else -> ""
+        }
+        if (alasan.isNotEmpty()) {
+            Log.d("MusikPlayer", "AUTOMIX SPIKE-C5b lewati alasan=$alasan")
+            return
+        }
+        val gridA = aGrid!!
+        val gridB = bGrid!!
+        val dasar = BeatLoop.kecepatanDasar(gridA, gridB)
+        serviceScope.launch {
+            var langkah = 0
+            var galatAwalMs = 0
+            var galatAkhirMs = 0
+            var totalAbsGalatMs = 0L
+            var lonjakanBeruntun = 0
+            var totalDiabaikan = 0
+            var berhentiAlasan: String? = null
+            var adaData = false
+            var aPosSebelum = 0L
+            var bPosSebelum = 0L
+            var waktuSebelum = 0L
+            var galatSebelumMs: Int? = null
+            var kecepatanTerakhir = 1.0
+            try {
+                while (isAutoMixBlending) {
+                    val aPos = player.currentPosition
+                    val bPos = deck.currentPosition
+                    if (!deck.isPlaying || bPos <= 0L) {
+                        delay(250L)
+                        continue
+                    }
+                    val waktuSekarang = SystemClock.elapsedRealtime()
+                    val dt = waktuSekarang - waktuSebelum
+                    if (adaData && (
+                        BeatLoop.posisiLompat(aPosSebelum, aPos, dt, 1.0) ||
+                        BeatLoop.posisiLompat(bPosSebelum, bPos, dt, kecepatanTerakhir)
+                        )) {
+                        Log.d("MusikPlayer", "AUTOMIX SPIKE-C5b berhenti alasan=seek")
+                        resetBassSwapSpeed(deck, "C5b seek")
+                        berhentiAlasan = "seek"
+                        break
+                    }
+                    val galat = BeatLoop.galatDetik(aPos, bPos, gridA, gridB)
+                    val galatMs = if (galat.isFinite()) (galat * 1000.0).toInt() else 0
+                    if (BeatLoop.lonjakan(galatSebelumMs, galatMs)) {
+                        lonjakanBeruntun++
+                        totalDiabaikan++
+                        Log.d(
+                            "MusikPlayer",
+                            "AUTOMIX SPIKE-C5b abaikan lonjakan galatMs=$galatMs sebelumnya=${galatSebelumMs?.toString() ?: "-"}"
+                        )
+                        if (lonjakanBeruntun >= 4) {
+                            Log.d("MusikPlayer", "AUTOMIX SPIKE-C5b berhenti alasan=lonjakan beruntun")
+                            resetBassSwapSpeed(deck, "C5b lonjakan")
+                            berhentiAlasan = "lonjakan beruntun"
+                            break
+                        }
+                        delay(250L)
+                        continue
+                    }
+                    lonjakanBeruntun = 0
+                    val kecepatan = BeatLoop.kecepatan(dasar, galat)
+                    if (!kecepatan.isFinite()) {
+                        delay(250L)
+                        continue
+                    }
+                    langkah++
+                    if (langkah == 1) galatAwalMs = galatMs
+                    galatAkhirMs = galatMs
+                    totalAbsGalatMs += kotlin.math.abs(galatMs)
+                    aPosSebelum = aPos
+                    bPosSebelum = bPos
+                    waktuSebelum = waktuSekarang
+                    galatSebelumMs = galatMs
+                    kecepatanTerakhir = kecepatan
+                    adaData = true
+                    val t = SystemClock.elapsedRealtime() - playStart
+                    Log.d(
+                        "MusikPlayer",
+                        "AUTOMIX SPIKE-C5b t=$t galatMs=$galatMs " +
+                            "kecepatan=${"%.3f".format(java.util.Locale.US, kecepatan)}"
+                    )
+                    deck.setPlaybackParameters(androidx.media3.common.PlaybackParameters(kecepatan.toFloat(), 1f))
+                    delay(250L)
+                }
+            } finally {
+                val rataAbs = if (langkah > 0) (totalAbsGalatMs / langkah).toInt() else 0
+                Log.d(
+                    "MusikPlayer",
+                    "AUTOMIX SPIKE-C5b ringkas jalur=$jalur galatAwalMs=$galatAwalMs galatAkhirMs=$galatAkhirMs " +
+                        "rataAbsGalatMs=$rataAbs kecepatanDasar=${"%.3f".format(java.util.Locale.US, dasar)} " +
+                        "langkah=$langkah diabaikan=$totalDiabaikan berhenti=${berhentiAlasan?.toString() ?: "tidak"}"
+                )
+            }
+        }
+    }
+
+    private fun ukurKecepatanB(deck: ExoPlayer, jalur: String, playStart: Long) {
+        val targets = longArrayOf(500L, 1000L, 1500L, 2000L, 3000L, 4000L, 5000L, 6000L)
+        val samples = ArrayList<Triple<Long, Long, Float>>()
+        serviceScope.launch {
+            try {
+                var nextTarget = 0
+                while (nextTarget < targets.size && isAutoMixBlending) {
+                    val e = SystemClock.elapsedRealtime() - playStart
+                    if (e >= targets[nextTarget]) {
+                        val p = deck.currentPosition
+                        val s = deck.playbackParameters.speed
+                        samples.add(Triple(e, p, s))
+                        nextTarget++
+                    }
+                    if (nextTarget < targets.size && e < targets[nextTarget]) delay(20L)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Akhiri sampling saat coroutine dibatalkan; cetak data yang sudah terkumpul.
+            }
+            val sampleLabel = samples.joinToString(", ") { s -> "${s.first}:${s.second}:${"%.3f".format(java.util.Locale.US, s.third)}" }
+            val usableSamples = samples.filter { it.second >= 1L }
+            val interSpeeds = usableSamples.zipWithNext().mapNotNull { (previous, current) ->
+                val elapsedMs = current.first - previous.first
+                if (elapsedMs <= 0L) null else "%.3f".format(
+                    java.util.Locale.US,
+                    (current.second - previous.second).toDouble() / elapsedMs.toDouble()
+                )
+            }.joinToString(", ")
+            val firstUsable = usableSamples.firstOrNull()
+            val lastUsable = usableSamples.lastOrNull()
+            val overall = if (firstUsable != null && lastUsable != null && lastUsable.first > firstUsable.first) {
+                "%.3f".format(java.util.Locale.US, (lastUsable.second - firstUsable.second).toDouble() / (lastUsable.first - firstUsable.first).toDouble())
+            } else "?"
+            Log.d(
+                "MusikPlayer",
+                "AUTOMIX SPIKE-C5a ukur2 jalur=$jalur sampel=[$sampleLabel] " +
+                    "kecepatanAntarSampel=[$interSpeeds] kecepatanKeseluruhan=$overall"
+            )
+        }
+    }
+
+    // LOGSAVER: cetak satu baris "AUTOMIX STATE" berisi kondisi kedua pemutar.
+    private fun logAutomixState(sumber: String) {
+        if (!DebugLogBuffer.LOG_SAVER_ENABLED) return
+        val a = activePlayer
+        val b = transitionController?.player
+        val aInfo = a?.let { p ->
+            "vol=${"%.2f".format(p.volume)} speed=${"%.2f".format(p.playbackParameters.speed)} " +
+                "playing=${p.isPlaying} state=${p.playbackState} session=${p.audioSessionId}"
+        } ?: "-"
+        val bInfo = b?.let { p ->
+            "vol=${"%.2f".format(p.volume)} speed=${"%.2f".format(p.playbackParameters.speed)} " +
+                "playing=${p.isPlaying} state=${p.playbackState} session=${p.audioSessionId}"
+        } ?: "-"
+        Log.d("MusikPlayer", "AUTOMIX STATE sumber=$sumber A[$aInfo] B[$bInfo]")
+    }
+
+    // LOGSAVER: reset watchdog setiap lagu berubah, batas recovery berlaku per lagu.
+    private fun resetStallWatchdog(mediaId: String?) {
+        if (stallWatchdogMediaId != mediaId) {
+            stallWatchdogMediaId = mediaId
+            stallWatchdogPositionMs = -1L
+            stallWatchdogNoChangeElapsedMs = 0L
+            stallWatchdogRecoveryAttempts = 0
+            stallWatchdogRecoveryStage = 0
+            stallWatchdogRecoveryPositionMs = -1L
+            stallWatchdogRecoveryDeadlineMs = 0L
+        }
+    }
+
+    // LOGSAVER: pantau posisi aktif dan lakukan pemulihan terbatas saat posisi macet.
+    private fun checkStallWatchdog(player: ExoPlayer) {
+        if (!DebugLogBuffer.LOG_SAVER_ENABLED) return
+        val mediaId = player.currentMediaItem?.mediaId
+        resetStallWatchdog(mediaId)
+
+        // LOGSAVER: kondisi keras menghentikan dan mereset state pemulihan.
+        if (player !== activePlayer || !player.playWhenReady ||
+            isAutoMixBlending || isFadingIn || isFadingOut ||
+            SystemClock.elapsedRealtime() < stallWatchdogSeekUntilMs
+        ) {
+            stallWatchdogPositionMs = player.currentPosition
+            stallWatchdogNoChangeElapsedMs = SystemClock.elapsedRealtime()
+            stallWatchdogRecoveryStage = 0
+            return
+        }
+
+        // LOGSAVER: kondisi lunak hanya ditangguhkan; pemulihan tahap 1/2 tetap berlanjut.
+        if (!player.isPlaying || player.playbackState != Player.STATE_READY) {
+            if (stallWatchdogRecoveryStage == 1 || stallWatchdogRecoveryStage == 2) {
+                return
+            }
+            stallWatchdogPositionMs = player.currentPosition
+            stallWatchdogNoChangeElapsedMs = SystemClock.elapsedRealtime()
+            stallWatchdogRecoveryStage = 0
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val position = player.currentPosition
+        if (position != stallWatchdogPositionMs) {
+            stallWatchdogPositionMs = position
+            stallWatchdogNoChangeElapsedMs = now
+            stallWatchdogRecoveryStage = 0
+            return
+        }
+        if (stallWatchdogNoChangeElapsedMs == 0L) {
+            stallWatchdogNoChangeElapsedMs = now
+            return
+        }
+        val noChangeMs = now - stallWatchdogNoChangeElapsedMs
+
+        // Tahap 0: belum terdeteksi macet, tunggu posisi diam >= 2000 ms.
+        if (stallWatchdogRecoveryStage == 0) {
+            if (noChangeMs < 2_000L || stallWatchdogRecoveryAttempts >= 3) return
+            val sinceBlend = if (stallWatchdogLastBlendEndElapsedMs > 0L) {
+                now - stallWatchdogLastBlendEndElapsedMs
+            } else -1L
+            val label = if (player === activePlayer) "A" else "B"
+            Log.d(
+                "MusikPlayer",
+                "STALL posisi=$position durasi=${player.duration} isPlaying=${player.isPlaying} " +
+                    "playbackState=${player.playbackState} volume=${"%.3f".format(player.volume)} " +
+                    "kecepatan=${"%.3f".format(player.playbackParameters.speed)} " +
+                    "audioSessionId=${player.audioSessionId} pemutar=$label sejakBlend=${sinceBlend}ms"
+            )
+            stallWatchdogRecoveryAttempts++
+            // LOGSAVER: tandai seek ini dari watchdog sendiri agar tidak buka jendela abaikan.
+            stallWatchdogSelfSeek = true
+            player.seekTo(position)
+            stallWatchdogRecoveryStage = 1
+            stallWatchdogRecoveryPositionMs = position
+            stallWatchdogRecoveryDeadlineMs = now + 1_500L
+            stallWatchdogNoChangeElapsedMs = now
+            return
+        }
+
+        // Tahap 1: 1500 ms setelah seek, cek apakah posisi sudah berubah.
+        if (stallWatchdogRecoveryStage == 1) {
+            if (position != stallWatchdogRecoveryPositionMs) {
+                Log.d("MusikPlayer", "STALL pulih=seek")
+                stallWatchdogRecoveryStage = 0
+                return
+            }
+            if (now < stallWatchdogRecoveryDeadlineMs) return
+            player.pause()
+            player.play()
+            stallWatchdogRecoveryStage = 2
+            stallWatchdogRecoveryPositionMs = position
+            stallWatchdogRecoveryDeadlineMs = now + 1_500L
+            stallWatchdogNoChangeElapsedMs = now
+            return
+        }
+
+        // Tahap 2: 1500 ms setelah pause/play, cek apakah posisi sudah berubah.
+        if (stallWatchdogRecoveryStage == 2) {
+            if (position != stallWatchdogRecoveryPositionMs) {
+                Log.d("MusikPlayer", "STALL pulih=jedaputar")
+                stallWatchdogRecoveryStage = 0
+                return
+            }
+            if (now < stallWatchdogRecoveryDeadlineMs) return
+            Log.d("MusikPlayer", "STALL gagal")
+            stallWatchdogRecoveryStage = 3
+        }
+    }
+
+    private fun resetBassSwapSpeed(deck: ExoPlayer, source: String) {
+        if (deck.playbackParameters.speed == 1f) return
+        runCatching {
+            deck.setPlaybackParameters(androidx.media3.common.PlaybackParameters.DEFAULT)
+            Log.d("MusikPlayer", "AUTOMIX SPIKE-C5a reset kecepatan sumber=$source")
+        }
+    }
+
     private fun ukurJedaMulaiB(
         deck: ExoPlayer,
         jalur: String,
@@ -1289,7 +1642,14 @@ class MusicService : MediaSessionService() {
     private fun completeAutoMixBlend(player: ExoPlayer, controller: TransitionPlayerController) {
         if (!isAutoMixBlending) return
         isAutoMixBlending = false
+        // LOGSAVER: snapshot state dua player setelah blend normal selesai
+        logAutomixState("completeAutoMixBlend")
+        // LOGSAVER: catat waktu blend terakhir selesai untuk log STALL.
+        stallWatchdogLastBlendEndElapsedMs = SystemClock.elapsedRealtime()
         Log.d("MusikPlayer", "AUTOMIX blend selesai")
+
+        // Reset kecepatan pemutar yang masuk sebelum menjadi pemutar aktif permanen.
+        activePlayer?.let { resetBassSwapSpeed(it, "completeAutoMixBlend") }
 
         // Selesaikan bass swap: reset semua band ke 0 lalu release kedua EQ.
         bassSwap?.let { AutoMixBassSwap.finish(it.first, it.second) }
@@ -1336,11 +1696,16 @@ class MusicService : MediaSessionService() {
         crossfadeJob?.cancel()
         val active = activePlayer
         val controller = transitionController
+        controller?.player?.let { resetBassSwapSpeed(it, "cancelAutoMixBlendClean") }
         controller?.setVolume(0f)
         controller?.stop()
         active?.volume = 1f
         transitionMediaId = null
         Log.d("MusikPlayer", "AUTOMIX batal: $reason")
+        // LOGSAVER: snapshot state saat blend dibatalkan
+        logAutomixState("cancelAutoMixBlendClean:$reason")
+        // LOGSAVER: catat waktu blend terakhir selesai/dibatalkan untuk log STALL.
+        stallWatchdogLastBlendEndElapsedMs = SystemClock.elapsedRealtime()
     }
 
     /**
@@ -1362,6 +1727,10 @@ class MusicService : MediaSessionService() {
             old.stop()
             old.volume = 0f
         }
+        // Reset kecepatan B yang aktif dan pemutar lama yang kembali menjadi standby.
+        active?.let { resetBassSwapSpeed(it, "finishBlendEarly") }
+        old?.let { resetBassSwapSpeed(it, "finishBlendEarly") }
+
         // Volume pemutar aktif kembali 1.
         active?.volume = 1f
 
@@ -1379,6 +1748,10 @@ class MusicService : MediaSessionService() {
 
         Log.d("MusikPlayer", "AUTOMIX penutupan blend dini phase=SESUDAH_HANDOFF alasan=$reason")
         Log.d("MusikPlayer", "AUTOMIX pause/skip/seek sesudah handoff: pemutar lama dihentikan")
+        // LOGSAVER: snapshot state saat blend selesai-dini (sesudah handoff)
+        logAutomixState("finishBlendEarly:$reason")
+        // LOGSAVER: catat waktu blend terakhir selesai-dini untuk log STALL.
+        stallWatchdogLastBlendEndElapsedMs = SystemClock.elapsedRealtime()
     }
 
     /**
@@ -1482,6 +1855,7 @@ class MusicService : MediaSessionService() {
     private fun fallbackToLegacyBlend(oldActive: ExoPlayer, deck: ExoPlayer, controller: TransitionPlayerController) {
         val handoffIndex = deck.currentMediaItemIndex
         val handoffPosition = deck.currentPosition.coerceAtLeast(0L)
+        resetBassSwapSpeed(deck, "fallbackToLegacyBlend")
         controller.setVolume(0f)
         deck.stop()
         oldActive.volume = 0f
@@ -1516,6 +1890,7 @@ class MusicService : MediaSessionService() {
         transitionMediaId = null
         // Jeda, matikan pause-di-akhir-item, lalu stop & zero-kan volume
         // sebelum di-adopt sebagai standby untuk transisi berikutnya.
+        resetBassSwapSpeed(oldActive, "resetStandbyDeck")
         oldActive.pause()
         oldActive.setPauseAtEndOfMediaItems(false)
         oldActive.stop()
@@ -1543,6 +1918,7 @@ class MusicService : MediaSessionService() {
         isFadingOut = false
         isFadingIn = false
         crossfadeJob?.cancel()
+        controller.player?.let { resetBassSwapSpeed(it, "quietStopTransition") }
         controller.setVolume(0f)
         controller.pause()
         controller.stop()

@@ -1,6 +1,7 @@
 package com.example.still_wave_music_player.playback
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +94,7 @@ class TransitionPlayerController(
             deckErrorListenerAttached = true
         }
         target.stop()
+        target.setPlaybackParameters(PlaybackParameters.DEFAULT)
         target.setMediaItems(items, startIndex, 0L)
         target.prepare()
         prepareJob = scope.launch {
